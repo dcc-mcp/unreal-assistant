@@ -84,9 +84,11 @@ The larger DCC Buddy motion bundle requires the installed SDK's actual pin,
 its exact approved byte count and SHA-256, and the complete unpacked file map.
 An older SDK rejects it. Both routes check `host.js` and the packaged CSS.
 The shared SDK's `docs/motion-candidate.md` describes the isolated offline
-build. The SDK's candidate lock selects the local Web ZIP rebuilt from
-`6cda65821e51718340f15c61282113864c4d2141`. The legacy SDK pin remains
-available. A matching filename or an Actions build alone does not authorize a ZIP.
+build. Use `motion-candidate.lock.json` in that SDK to identify the exact
+Web source revision, ZIP length, SHA-256 and file inventory. The local kit
+uses Desktop mode and does not include a standalone service. Keep the SDK,
+dock and Web ZIP from the same checked kit together. The legacy SDK pin
+remains available. A matching filename or build label cannot authorize a ZIP.
 
 Repeated registration updates the existing action. Opening the same release
 for the same active server reuses its dock. The bridge binds the current
