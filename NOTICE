@@ -4,3 +4,7 @@ Repository-owned source is Copyright (c) 2026 Long Hao (Hal Long).
 This project is part of DCC-MCP and is distributed under the MIT License.
 The DCC host, DCC-MCP adapters and AuroraView are separately distributed.
 Preserve their respective licenses and notices. No vendor endorsement is implied.
+
+The original UE 4.18 companion and Win64 binary validators were developed in
+AuroraView Unreal (MIT, Copyright (c) 2025 Hal Long).
+See legacy/ue418/LICENSE-AuroraView for its full license.

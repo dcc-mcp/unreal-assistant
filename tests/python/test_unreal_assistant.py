@@ -1,0 +1,414 @@
+"""Exercise native boundaries without Unreal, AuroraView, a service or an SDK."""
+
+import hashlib
+import json
+import os
+import runpy
+import sys
+import tempfile
+import unittest
+import warnings
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from uuid import UUID, uuid4
+
+ROOT = Path(__file__).resolve().parents[2]
+with patch.object(sys, "path", [str(ROOT / "src"), *sys.path]):
+    import unreal_assistant as assistant
+
+
+class MenuEntry:
+    def init_entry(self, owner, menu, section, name, title):
+        self.owner = owner
+        self.menu = menu
+        self.title = title
+
+    def register_menu_entry(self):
+        return sys.modules["unreal"].ToolMenus.get().register(self)
+
+
+class Asset:
+    def set_editor_property(self, name, value):
+        setattr(self, name, value)
+
+
+class Session:
+    def __init__(self, identity, host):
+        self.identity = identity
+        self.host = host
+        self.close = Mock()
+        self.limit = 1024 * 1024
+
+    def call(self, intent):
+        return {"composer": {"imageBytes": self.limit}}
+
+
+class Bridge:
+    def __init__(self, view, url, identity, transport, *, read_context, host_surface):
+        self.transport = transport
+        self.identity = identity
+        self.read_context = read_context
+        self.host_surface = host_surface
+        self.ready = Mock(return_value=True)
+        self.submit = Mock(return_value="ticket")
+        self.collect = Mock(return_value={"status": "pending"})
+        self.close = Mock(side_effect=transport.close)
+        self.bootstrap_script = Mock(return_value="/* packaged bootstrap */")
+
+
+def fake_unreal():
+    library = Mock()
+    library.get_packaged_dock_message_limit.return_value = 2 * 1024 * 1024
+    library.is_packaged_dock_open.return_value = False
+
+    def opened(*args):
+        library.is_packaged_dock_open.return_value = True
+        return ""  # UE's successful bool + OutError projection.
+
+    def closed(view):
+        library.is_packaged_dock_open.return_value = False
+
+    library.open_packaged_dock.side_effect = opened
+    library.close_packaged_dock.side_effect = closed
+    return SimpleNamespace(
+        uclass=lambda: lambda cls: cls,
+        ufunction=lambda override: lambda fn: fn,
+        AuroraViewDockCallHandler=object,
+        AuroraViewDockLibrary=library,
+        AuroraViewDockAsset=Asset,
+        ToolMenuEntryScript=MenuEntry,
+        ToolMenus=Mock(),
+        register_slate_post_tick_callback=Mock(return_value=0),
+        unregister_slate_post_tick_callback=Mock(),
+    )
+
+
+class EditorTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.archive = Path(directory.name) / "dcc-assistant-web-0.1.0.zip"
+        self.release = self.pack(
+            {"host.js": b"host", "assets/main.css": b"css", "../extra.js": b"", "index.html": b""}
+        )
+        self.server = SimpleNamespace(is_running=True, instance_id=str(uuid4()))
+        self.ue = fake_unreal()
+        self.library = self.ue.AuroraViewDockLibrary
+        self.menus = self.ue.ToolMenus.get()
+        self.bridges = []
+
+        def make_bridge(*args, **kwargs):
+            bridge = Bridge(*args, **kwargs)
+            self.bridges.append(bridge)
+            return bridge
+
+        self.web_bridge = SimpleNamespace(WebBridge=make_bridge)
+        self.enterContext(
+            patch.dict(
+                sys.modules,
+                {
+                    "unreal": self.ue,
+                    "dcc_assistant_host": SimpleNamespace(),
+                    "dcc_assistant_host.bundle": SimpleNamespace(PIN=self.release),
+                    "dcc_assistant_host.context": SimpleNamespace(SourceContext=SimpleNamespace),
+                    "dcc_assistant_host.desktop": SimpleNamespace(DesktopSession=Session),
+                    "dcc_assistant_host.web_bridge": self.web_bridge,
+                },
+            )
+        )
+        self.addCleanup(assistant.unregister)
+
+    def pack(self, files):
+        with zipfile.ZipFile(self.archive, "w") as archive:
+            for name, content in files.items():
+                archive.writestr(name, content)
+        return SimpleNamespace(
+            filename=self.archive.name, sha256=hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        )
+
+    def show(self):
+        assistant.show(self.archive, self.server)
+        return self.library.open_packaged_dock.call_args.args[-1]
+
+    def test_open_reuses_one_dock_and_only_passes_verified_assets(self):
+        self.server.instance_id = self.server.instance_id.upper()
+        handler = self.show()
+        self.assertIs(self.show(), handler)
+        self.library.open_packaged_dock.assert_called_once()
+        self.ue.register_slate_post_tick_callback.assert_called_once()
+        view, fragment, title, assets, methods, _ = self.library.open_packaged_dock.call_args.args
+        self.assertEqual(title, "DCC Buddy")
+        self.assertIn("packaged bootstrap", fragment)
+        self.assertIn("assets/main.css", fragment)
+        self.assertEqual(
+            {a.relative_path: bytes(a.bytes) for a in assets},
+            {"host.js": b"host", "assets/main.css": b"css"},
+        )
+        self.assertEqual(methods, ["assistant.ready", "assistant.submit", "assistant.collect"])
+        (bridge,) = self.bridges
+        bridge.bootstrap_script.assert_called_once_with(packaged_document=True)
+        self.assertEqual(bridge.host_surface, "unreal")
+        self.assertEqual(bridge.transport.host, "unreal")
+        self.assertEqual(bridge.transport.identity, self.server.instance_id.lower())
+        self.assertEqual(bridge.identity, bridge.transport.identity)
+        self.assertEqual(
+            bridge.read_context(),
+            SimpleNamespace(instance_id=bridge.identity, source="unreal-panel", dcc="unreal"),
+        )
+        assistant.close()
+        assistant.close()
+        self.library.close_packaged_dock.assert_called_once_with(view)
+        self.ue.unregister_slate_post_tick_callback.assert_called_once_with(0)
+        bridge.close.assert_called_once()
+
+    def test_invalid_identity_or_foreign_pid_never_opens(self):
+        for value in (None, "", "bad", str(uuid4())[:8], uuid4().hex, str(UUID(int=0))):
+            with self.subTest(value=value), self.assertRaises(RuntimeError):
+                self.server.instance_id = value
+                self.show()
+        self.server.instance_id = uuid4()
+        for name in ("host_pid", "pid", "process_id"):
+            with self.subTest(field=name), self.assertRaises(RuntimeError):
+                assistant.show(
+                    self.archive, SimpleNamespace(**vars(self.server), **{name: os.getpid() + 1})
+                )
+        self.server.is_running = False
+        with self.assertRaises(RuntimeError):
+            self.show()
+        self.library.open_packaged_dock.assert_not_called()
+        self.assertFalse(self.bridges)
+
+    def test_live_context_and_handler_invalidate_on_process_or_uuid_change(self):
+        self.server.pid = os.getpid()
+        handler = self.show()
+        (first,) = self.bridges
+        with patch("os.getpid", return_value=os.getpid() + 1):
+            self.assertIsNone(first.read_context().instance_id)
+        self.server.instance_id = str(uuid4())
+        self.assertIsNone(first.read_context().instance_id)
+        self.assertIn("error", json.loads(handler.handle_dock_call("assistant.ready", "{}")))
+        self.assertIsNot(handler, self.show())
+        first.close.assert_called_once()
+        second = self.bridges[-1]
+        self.server.is_running = False
+        self.assertIsNone(second.read_context().instance_id)
+        self.ue.register_slate_post_tick_callback.call_args.args[0](0.1)
+        second.close.assert_called_once()
+
+    def test_replaced_server_with_same_uuid_has_its_own_lifetime(self):
+        old = self.show()
+        tick = self.ue.register_slate_post_tick_callback.call_args.args[0]
+        self.server = SimpleNamespace(**vars(self.server))
+        self.assertIsNot(old, self.show())
+        self.bridges[0].close.assert_called_once()
+        self.library.is_packaged_dock_open.return_value = False
+        tick(0.1)
+        self.bridges[1].close.assert_not_called()
+        self.assertIn("error", json.loads(old.handle_dock_call("assistant.ready", "{}")))
+        self.ue.register_slate_post_tick_callback.call_args.args[0](0.1)
+        self.bridges[1].close.assert_called_once()
+
+    def test_only_contract_methods_receive_object_parameters(self):
+        handler = self.show()
+        reply = handler.handle_dock_call("assistant.submit", '{"intent":{"type":"read"}}')
+        self.assertEqual(json.loads(reply), {"value": "ticket"})
+        self.bridges[0].submit.assert_called_once_with(intent={"type": "read"})
+        for method, params in (
+            ("other", "{}"),
+            ("assistant.ready", "[]"),
+            ("assistant.submit", "bad"),
+        ):
+            with self.subTest(method=method):
+                self.assertIn("error", json.loads(handler.handle_dock_call(method, params)))
+        self.bridges[0].collect.side_effect = RuntimeError("sensitive")
+        reply = handler.handle_dock_call("assistant.collect", "{}")
+        self.assertNotIn("sensitive", reply)
+        self.assertIn("error", json.loads(reply))
+
+    def test_legacy_message_budget_never_raises_an_existing_lower_limit(self):
+        self.show()
+        session = self.bridges[-1].transport
+        self.assertEqual(session.call({"type": "read"})["composer"]["imageBytes"], 1024 * 1024)
+        assistant.close()
+        del self.library.get_packaged_dock_message_limit
+        self.show()
+        session = self.bridges[-1].transport
+        self.assertEqual(session.call({"type": "read"})["composer"]["imageBytes"], 32768)
+        session.limit = 512
+        self.assertEqual(session.call({"type": "read"})["composer"]["imageBytes"], 512)
+
+    def test_wrong_digest_missing_modules_and_untrusted_filenames_fail_before_mount(self):
+        self.archive.write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "digest"):
+            self.show()
+        for files in ({"host.js": b""}, {"assets/main.css": b""}):
+            with self.subTest(files=files), self.assertRaises(ValueError):
+                assistant.show(self.archive, self.server, self.pack(files))
+        with self.assertRaises(ValueError):
+            assistant.show(self.archive.with_name("other.zip"), self.server)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(self.archive, "a") as archive:
+                archive.writestr("host.js", b"")
+                archive.writestr("host.js", b"")
+        self.release.sha256 = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.show()
+        self.assertFalse(self.bridges)
+        self.library.open_packaged_dock.assert_not_called()
+
+    def test_failed_open_or_tick_registration_releases_resources_and_allows_retry(self):
+        with patch.object(self.library, "open_packaged_dock", return_value=None):
+            with self.assertRaises(RuntimeError):
+                self.show()
+        self.bridges[0].close.assert_called_once()
+        self.ue.register_slate_post_tick_callback.side_effect = RuntimeError("Slate unavailable")
+        with self.assertRaisesRegex(RuntimeError, "Slate"):
+            self.show()
+        self.bridges[1].close.assert_called_once()
+        self.assertEqual(self.library.close_packaged_dock.call_count, 2)
+        self.ue.register_slate_post_tick_callback.side_effect = None
+        self.show()
+        self.assertEqual(len(self.bridges), 3)
+
+    def test_close_inside_slate_registration_releases_the_late_handle(self):
+        def register_and_unload(callback):
+            assistant.unregister()
+            return 42
+
+        self.ue.register_slate_post_tick_callback.side_effect = register_and_unload
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            self.show()
+        self.ue.unregister_slate_post_tick_callback.assert_called_once_with(42)
+        self.library.close_packaged_dock.assert_called_once()
+        self.bridges[0].close.assert_called_once()
+
+    def test_bridge_failure_releases_session_before_open(self):
+        failed = Mock(side_effect=RuntimeError("bridge unavailable"))
+        self.web_bridge.WebBridge = failed
+        with self.assertRaisesRegex(RuntimeError, "bridge unavailable"):
+            self.show()
+        failed.call_args.args[3].close.assert_called_once()
+        self.library.open_packaged_dock.assert_not_called()
+        self.library.close_packaged_dock.assert_not_called()
+
+    def test_registration_lost_during_bootstrap_releases_bridge_before_open(self):
+        make_bridge = self.web_bridge.WebBridge
+
+        def interrupted(*args, **kwargs):
+            bridge = make_bridge(*args, **kwargs)
+            self.server.is_running = False
+            return bridge
+
+        self.web_bridge.WebBridge = interrupted
+        with self.assertRaisesRegex(RuntimeError, "adapter changed"):
+            self.show()
+        self.bridges[0].close.assert_called_once()
+        self.library.open_packaged_dock.assert_not_called()
+        self.library.close_packaged_dock.assert_not_called()
+
+    def test_member_and_archive_limits_apply_even_to_correctly_pinned_bytes(self):
+        members = {f"assets/{i}.js": b"" for i in range(511)}
+        release = self.pack({"host.js": b"", "assets/main.css": b"", **members})
+        with self.assertRaisesRegex(ValueError, "asset limits"):
+            assistant.show(self.archive, self.server, release)
+        self.archive.write_bytes(b"x" * (8 * 1024 * 1024 + 1))
+        self.release.sha256 = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "size"):
+            self.show()
+        self.library.open_packaged_dock.assert_not_called()
+        self.assertFalse(self.bridges)
+
+    def test_never_closes_a_dock_owned_elsewhere(self):
+        self.library.is_packaged_dock_open.return_value = True
+        with self.assertRaises(RuntimeError):
+            self.show()
+        assistant.close()
+        self.library.close_packaged_dock.assert_not_called()
+        self.assertFalse(self.bridges)
+
+    def test_menu_updates_getter_and_stale_actions_are_inert(self):
+        get_server = Mock(return_value=None)
+        assistant.register_menu(self.archive, get_server)
+        entry = self.menus.register.call_args.args[0]
+        self.assertEqual((entry.menu, entry.title), ("LevelEditor.MainMenu.Tools", "DCC Buddy"))
+        self.assertFalse(entry.can_execute(None))
+        get_server.side_effect = RuntimeError("adapter unloading")
+        self.assertFalse(entry.can_execute(None))
+        entry.execute(None)
+        self.assertFalse(self.bridges)
+        assistant.register_menu(self.archive, lambda: self.server, self.release)
+        self.menus.register.assert_called_once()
+        self.assertTrue(entry.can_execute(None))
+        entry.execute(None)
+        entry.execute(None)
+        self.library.open_packaged_dock.assert_called_once()
+        assistant.unregister_menu()
+        assistant.unregister_menu()
+        self.menus.unregister_owner_by_name.assert_called_once_with(entry.owner)
+        self.bridges[0].close.assert_not_called()
+        assistant.close()
+        assistant.register_menu(self.archive, lambda: self.server)
+        self.assertFalse(entry.can_execute(None))
+        entry.execute(None)
+        self.library.open_packaged_dock.assert_called_once()
+
+    def test_menu_failure_rolls_back_and_retry_succeeds(self):
+        self.menus.find_menu.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "Tools menu"):
+            assistant.register_menu(self.archive, lambda: self.server)
+        self.menus.register.assert_not_called()
+        self.menus.find_menu.return_value = object()
+        self.menus.register.side_effect = RuntimeError("menu failed")
+        with self.assertRaisesRegex(RuntimeError, "menu failed"):
+            assistant.register_menu(self.archive, lambda: self.server)
+        self.menus.unregister_owner_by_name.assert_called_once()
+        self.menus.register.side_effect = None
+        assistant.register_menu(self.archive, lambda: self.server)
+        self.assertTrue(self.menus.register.call_args.args[0].can_execute(None))
+
+    def test_plugin_shutdown_cleans_dock_even_when_unregistration_raises(self):
+        hook = runpy.run_path(
+            str(ROOT / "src/unreal_assistant/resources/Content/Python/dcc_buddy_unreal.py")
+        )
+        hook["startup"](self.archive, lambda: self.server)
+        entry = self.menus.register.call_args.args[0]
+        entry.execute(None)
+        self.menus.unregister_owner_by_name.side_effect = RuntimeError("unloading menu")
+        with self.assertRaisesRegex(RuntimeError, "unloading menu"):
+            hook["shutdown"]()
+        self.assertFalse(entry.can_execute(None))
+        self.ue.unregister_slate_post_tick_callback.assert_called_once()
+        self.library.close_packaged_dock.assert_called_once()
+        self.bridges[0].close.assert_called_once()
+        hook["shutdown"]()
+
+    def test_unregistration_failure_does_not_leave_bridge_or_dock_live(self):
+        handler = self.show()
+        self.ue.unregister_slate_post_tick_callback.side_effect = RuntimeError("Slate retired")
+        with self.assertRaisesRegex(RuntimeError, "Slate retired"):
+            assistant.close()
+        self.library.close_packaged_dock.assert_called_once()
+        self.bridges[0].close.assert_called_once()
+        self.assertIn("error", json.loads(handler.handle_dock_call("assistant.ready", "{}")))
+        assistant.close()
+
+    def test_main_thread_guard_precedes_any_editor_work(self):
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            for action in (
+                self.show,
+                lambda: assistant.register_menu(self.archive, lambda: self.server),
+                assistant.close,
+                assistant.unregister_menu,
+                assistant.unregister,
+            ):
+                with (
+                    self.subTest(action=action),
+                    self.assertRaisesRegex(RuntimeError, "main thread"),
+                ):
+                    worker.submit(action).result()
+        self.menus.register.assert_not_called()
+        self.library.open_packaged_dock.assert_not_called()

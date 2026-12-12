@@ -1,0 +1,15 @@
+"""DCC Buddy entry points for Unreal Editor 5.5. Importing has no editor effects."""
+
+from ._dock import close, show
+from ._menu import register_menu, unregister_menu
+
+__version__ = "0.1.0"
+__all__ = ["show", "close", "register_menu", "unregister_menu", "unregister"]
+
+
+def unregister():
+    """Detach the Tools action and dispose the dock before unloading the plugin."""
+    try:
+        unregister_menu()
+    finally:
+        close()

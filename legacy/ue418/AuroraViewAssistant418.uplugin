@@ -1,0 +1,19 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "AuroraView Assistant for UE 4.18",
+  "Description": "Opt-in WebView2 companion for the Win64 4.18 Editor.",
+  "Category": "User Interface",
+  "EnabledByDefault": false,
+  "CanContainContent": false,
+  "SupportedTargetPlatforms": ["Win64"],
+  "Modules": [
+    {
+      "Name": "AuroraViewAssistant418",
+      "Type": "EditorNoCommandlet",
+      "LoadingPhase": "PostEngineInit",
+      "WhitelistPlatforms": ["Win64"]
+    }
+  ]
+}

@@ -1,0 +1,196 @@
+"""Offline contracts only. No editor, browser, or production runtime is started."""
+
+import hashlib
+import json
+import stat
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import stage_ue418_assistant as installer
+from native_inputs import BuildError
+sys.path.pop(0)
+
+
+def fixture():
+    return {
+        "index.html": b'<script type="module" src="./assets/index.js"></script>'
+                      b'<link rel="stylesheet" href="./assets/index.css">',
+        "assets/index.js": b'import("../host.js")',
+        "assets/index.css": b"body{}",
+        "host.js": b"export function mountAssistant(){}",
+        "LICENSE": b"license",
+        "NOTICE": b"notice",
+        "legal/THIRD-PARTY-NOTICES.txt": b"third parties",
+    }
+
+
+def make_package(directory, files):
+    archive = directory / "dcc-assistant-web-0.1.0.zip"
+    with zipfile.ZipFile(archive, "w") as package:
+        for name, data in files.items():
+            package.writestr(name, data)
+    return archive, SimpleNamespace(filename=archive.name, sha256=installer.sha256(archive))
+
+
+class LegacyAssistantTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.output = self.root / installer.PLUGIN
+        self.runtime = self.root / installer.DLL.name
+        # Non-executable structural fixture, never loaded.
+        pe = bytearray(512)
+        pe[:2] = b"MZ"
+        struct.pack_into("<I", pe, 60, 128)
+        struct.pack_into("<4sHH12xHHH", pe, 128, b"PE\0\0", 0x8664, 1, 240, 0x2022, 0x20B)
+        self.runtime.write_bytes(pe)
+        header = self.root / "bindings/c/include/auroraview.h"
+        header.parent.mkdir(parents=True)
+        header.write_text("// fixture")
+        (self.root / "LICENSE").write_text("fixture")
+        self.archive, self.release = make_package(self.root, fixture())
+
+    def stage(self, release):
+        installer.stage(self.archive, release, self.root, self.runtime, self.output)
+
+    def test_inspection_is_read_only_and_never_grants_trust(self):
+        report = installer.inspect_archive(self.archive)
+        self.assertEqual(report["sha256"], self.release.sha256)
+        self.assertFalse(report["release_authorized"])
+        self.assertFalse(self.output.exists())
+        with self.assertRaisesRegex(ValueError, "pin"):
+            self.stage(None)
+        self.release.sha256 = "0" * 64
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.stage(self.release)
+        self.release.filename = "other.zip"
+        with self.assertRaisesRegex(ValueError, "filename"):
+            self.stage(self.release)
+        self.assertFalse(self.output.exists())
+
+    def test_original_archive_members_and_dll_pinned_in_build(self):
+        self.stage(self.release)
+        descriptor = json.loads((self.output / (installer.PLUGIN + ".uplugin")).read_text())
+        self.assertFalse(descriptor["EnabledByDefault"])
+        self.assertEqual(descriptor["Modules"][0]["Type"], "EditorNoCommandlet")
+        self.assertEqual(descriptor["Modules"][0]["WhitelistPlatforms"], ["Win64"])
+        private = self.output / installer.MODULE / "Private"
+        manifest = (private / "AssistantFiles.inl").read_text().splitlines()
+        self.assertIn(installer.DLL.as_posix(), manifest[0])
+        self.assertIn(installer.sha256(self.runtime), manifest[0])
+        rules = (self.output / "Config/FilterPlugin.ini").read_text()
+        self.assertIn("/ThirdParty/AuroraView/...", rules)
+        self.assertIn("/AssistantRelease.sha256", rules)
+        self.assertEqual(len(manifest), len(fixture()) + 1)
+        for name, data in fixture().items():
+            path = installer.WEB / name
+            self.assertEqual((self.output / path).read_bytes(), data)
+            self.assertIn(f'{{L"{path.as_posix()}", "{hashlib.sha256(data).hexdigest()}"}},', manifest)
+        self.assertEqual(installer.sha256(self.archive), self.release.sha256)
+        with self.assertRaisesRegex(ValueError, "new plugin"):
+            self.stage(self.release)
+
+    def test_incompatible_runtime_does_not_publish_partial_plugin(self):
+        self.runtime.write_bytes(b"not a DLL")
+        with self.assertRaises(BuildError):
+            self.stage(self.release)
+        self.assertFalse(self.output.exists())
+
+    def test_native_owner_uses_the_installed_adapter_contract_outside_web_root(self):
+        header = "IDccMcpUnrealIdentity418.h"
+        adapter = self.root / "adapter"
+        public = adapter / "unreal/plugin/Source/DccMcpUnreal/Public"
+        public.mkdir(parents=True)
+        with self.assertRaises(FileNotFoundError):
+            installer.stage(self.archive, self.release, self.root, self.runtime, self.output, adapter)
+        self.assertFalse(self.output.exists())
+        (public / header).write_text("// exact owner interface")
+        for notice in ("LICENSE", "NOTICE"):
+            (adapter / notice).write_text(notice)
+        with patch.object(installer, "_verify_fixed_runtime", side_effect=ValueError("wrong runtime")):
+            with self.assertRaisesRegex(ValueError, "wrong runtime"):
+                installer.stage(self.archive, self.release, self.root, self.runtime, self.output, adapter)
+        self.assertFalse(self.output.exists())
+        with patch.object(installer, "_verify_fixed_runtime") as verify:
+            installer.stage(self.archive, self.release, self.root, self.runtime, self.output, adapter)
+        verify.assert_called_once()
+        private = self.output / installer.MODULE / "Private"
+        self.assertEqual((private / header).read_bytes(), (public / header).read_bytes())
+        self.assertIn("AV418_DCC_MCP_OWNER 1", (private / "AssistantOwner.inl").read_text())
+        self.assertFalse((self.output / installer.WEB / header).exists())
+        web = self.output / installer.WEB
+        self.assertIn(installer.BRIDGE, (web / installer.PANEL).read_text(encoding="utf-8"))
+        self.assertEqual((web / "index.html").read_bytes(), fixture()["index.html"])
+        self.assertEqual((web / installer.BRIDGE).read_bytes(), (installer.TEMPLATE / installer.BRIDGE).read_bytes())
+        manifest = (private / "AssistantFiles.inl").read_text()
+        self.assertIn(installer.sha256(web / installer.BRIDGE), manifest)
+        self.assertIn(installer.sha256(web / installer.PANEL), manifest)
+
+    def test_reserved_host_files_cannot_shadow_signed_frontend_members(self):
+        for name in (installer.BRIDGE.upper(), installer.PANEL):
+            with self.assertRaisesRegex(ValueError, "Reserved"):
+                installer._panel_files({**fixture(), name: b"additional"})
+
+    def test_rejects_bad_windows_members_even_with_matching_digest(self):
+        link = zipfile.ZipInfo("assets/link.js")
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        # ZipInfo normally rewrites backslashes to slashes on Windows.
+        backslash = zipfile.ZipInfo()
+        backslash.filename = "assets\\x"
+        for name in ("../escape", "/root", "assets/CON.txt", "host.JS", "assets/doc.",
+                     "assets/x:stream", "assets//x", backslash, 'assets/x".js', link):
+            with self.subTest(name=name):
+                files = fixture()
+                files[name] = b"unsafe"
+                self.archive, pin = make_package(self.root, files)
+                with self.assertRaisesRegex(ValueError, "Windows"):
+                    self.stage(pin)
+                self.assertFalse(self.output.exists())
+
+    def test_missing_resources_or_external_module_fail_before_staging(self):
+        for key in ("host.js", "index.html", "assets/index.css", "assets/index.js", "LICENSE"):
+            files = fixture()
+            del files[key]
+            self.archive, pin = make_package(self.root, files)
+            with self.assertRaises(ValueError):
+                self.stage(pin)
+        files = fixture()
+        files["index.html"] = files["index.html"].replace(b"./assets/", b"https://example.invalid/")
+        self.archive, pin = make_package(self.root, files)
+        with self.assertRaisesRegex(ValueError, "nonlocal"):
+            self.stage(pin)
+        self.assertFalse(self.output.exists())
+
+    def test_resource_limits(self):
+        files = fixture()
+        files.update({f"assets/{i}": b"x" for i in range(512)})
+        self.archive, pin = make_package(self.root, files)
+        with self.assertRaisesRegex(ValueError, "resource limits"):
+            self.stage(pin)
+        with self.archive.open("wb") as archive:
+            archive.truncate(installer.MAX_ARCHIVE + 1)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            self.stage(pin)
+
+    def test_entry_cannot_redirect_local_modules_or_include_remote_scripts(self):
+        for addition in (b'<base href="https://example.invalid/">',
+                         b'<script src="https://example.invalid/code.js"></script>'):
+            files = fixture()
+            files["index.html"] = addition + files["index.html"]
+            self.archive, pin = make_package(self.root, files)
+            with self.assertRaises(ValueError):
+                self.stage(pin)
+            self.assertFalse(self.output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
