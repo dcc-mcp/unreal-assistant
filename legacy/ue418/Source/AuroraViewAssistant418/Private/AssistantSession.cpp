@@ -758,9 +758,38 @@ struct FSnapshot
         return true;
     }
 
+    // The editor consumes a small, optional presentation contract. No raw
+    // Desktop preference object or sensitive fields may cross into the page.
+    static void ProjectPreferences(const FObject& Source, const FObject& View)
+    {
+        int64 Version = 0;
+        if (!Source.IsValid() || !Integer(Source, TEXT("version"), Version) || Version != 1) return;
+        const FString Theme = String(Source, TEXT("theme"));
+        const FString Font = String(Source, TEXT("chatFont"));
+        const FString Display = String(Source, TEXT("reasoningDisplayMode"));
+        if (!Same(Theme, TEXT("dark")) && !Same(Theme, TEXT("light"))) return;
+        if (!Same(Font, TEXT("codex-sans")) && !Same(Font, TEXT("antigravity-sans"))
+            && !Same(Font, TEXT("crisp-medium"))) return;
+        if (!Same(Display, TEXT("hidden")) && !Same(Display, TEXT("minimal"))
+            && !Same(Display, TEXT("steps_only")) && !Same(Display, TEXT("expanded"))) return;
+        auto Result = MakeShared<FJsonObject>();
+        Result->SetNumberField(TEXT("version"), 1);
+        Result->SetStringField(TEXT("theme"), Theme);
+        Result->SetStringField(TEXT("chatFont"), Font);
+        Result->SetStringField(TEXT("reasoningDisplayMode"), Display);
+        if (Source->HasField(TEXT("dictationLocale")))
+        {
+            const FString Language = String(Source, TEXT("dictationLocale"));
+            if (!Same(Language, TEXT("zh-CN")) && !Same(Language, TEXT("en-US"))) return;
+            Result->SetStringField(TEXT("dictationLocale"), Language);
+        }
+        View->SetObjectField(TEXT("preferences"), Result);
+    }
+
     bool Project(const FObject& Data, const FString& Selected, const FSnapshot& Previous, const FObject& View)
     {
         const auto Agent = Child(Data, TEXT("agent"));
+        ProjectPreferences(Child(Data, TEXT("preferences")), View);
         if (!Selected.IsEmpty() && !Voice.Project(Child(Data, TEXT("dictation")), View)) return false;
         FWorkspace NextWorkspace;
         if (!NextWorkspace.Project(Child(Data, TEXT("workspace")), View)) return false;

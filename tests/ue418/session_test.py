@@ -903,7 +903,15 @@ def run(exe, env, no_listen=False):
 
     # Typed, inert dictation exchange. The test never starts a recognizer.
     voice = {"supported": True, "languages": ["zh-CN"]}
-    voice_snapshot = {**workspace_snapshot("a"), "dictation": voice}
+    preferences = {
+        "version": 1, "theme": "dark", "chatFont": "codex-sans",
+        "reasoningDisplayMode": "steps_only", "dictationLocale": "zh-CN",
+    }
+    voice_snapshot = {
+        **workspace_snapshot("a"),
+        "dictation": voice,
+        "preferences": {**preferences, "private": "not-a-public-setting"},
+    }
     voice_read = Step("getSnapshot", voice_snapshot, {"sessionId": "a"})
     recording = "853dd317-5d9e-46a0-804c-8f2c5626f4ce"
     def voice_operation(action, state, lang=None, text=""):
@@ -919,6 +927,7 @@ def run(exe, env, no_listen=False):
     rows = case([*steps, *(op for op, _ in voice_ops), ws_revoke],
                 [*ws_prefix, *(cmd for _, cmd in voice_ops), "close"])
     assert rows[2]["dictation"] == voice and rows[-1]["text"] == "检查网格"
+    assert rows[2]["preferences"] == preferences
     for cmd in [voice_operation("start", "starting", "en-US")[1],
                 voice_operation("read", "listening")[1],
                 voice_ops[0][1].replace("assistant.dictation", "assistant.dispatch"),

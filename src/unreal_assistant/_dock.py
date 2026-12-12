@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import partial
@@ -14,6 +15,7 @@ from ._web import dock_release
 
 _VIEW = "DccBuddyUnreal"
 _METHODS = ("assistant.ready", "assistant.submit", "assistant.collect")
+_CONSISTENCY_INTERVAL = 0.2
 _handler_class = None
 _dock = None
 
@@ -35,6 +37,7 @@ class _Dock:
     archive: Path
     release: object
     cleanup: ExitStack = field(default_factory=ExitStack)
+    next_consistency: float = field(default=float("-inf"), repr=False)
 
     def is_current(self):
         return instance_id(self.server, self.pid) == self.identity
@@ -179,9 +182,15 @@ def close():
 
 
 def _retire_closed_dock(dock_ref, _delta):
-    require_editor_thread()
     dock = dock_ref()
     if dock is None or dock is not _dock:
         return
+    # The expensive adapter and native dock checks are a background fallback,
+    # not a user request. A fresh dock gets its own first immediate sample.
+    now = time.monotonic()
+    if now < dock.next_consistency:
+        return
+    require_editor_thread()
+    dock.next_consistency = now + _CONSISTENCY_INTERVAL
     if not dock.is_current() or not dock.library.is_packaged_dock_open(_VIEW):
         close()

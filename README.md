@@ -92,6 +92,7 @@ The web version is independent of the plugin and Python distribution versions.
 
 | ZIP | SHA-256 |
 | --- | --- |
+| `dcc-assistant-web-0.1.6.zip` | `95dbde75099682510d2cd11c6620d0e7527b91401cb42843efcd708fbd710f6a` |
 | `dcc-assistant-web-0.1.5.zip` | `359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b` |
 | `dcc-assistant-web-0.1.4.zip` | `8c592159d74a75b031f5ae426ba5d88dbab0b13b3945d411d580aaa486d3a937` |
 | `dcc-assistant-web-0.1.3.zip` | `0be873bd9c1d5becd4339439bac81d52848948811716697ebc82cb3dd665c58f` |
@@ -105,6 +106,13 @@ only `host.js` and `assets/` on the packaged origin. See the
 for the per-member report and the real ZIP / SDK test.
 
 ### Shared conversation and local input
+
+Version 0.1.6 reads a small set of Desktop defaults on each full snapshot.
+The engine can supply its own theme. The panel uses the shared chat font,
+public activity display and preferred recognition language when supported.
+The Unreal 5 dock checks its idle lifetime at most five times per second.
+Interactive bridge calls still verify ownership on every operation.
+This check is independent of the native renderer's frame rate.
 
 The 0.1.5 archive adds a shared reading layout, optional native dictation and
 project selection. The editor starts with no project. In Code mode the

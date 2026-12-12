@@ -19,6 +19,7 @@ class WebReleaseTests(unittest.TestCase):
             ("0.1.0", "11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2"),
             ("0.1.1", "1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f"),
             ("0.1.3", "0be873bd9c1d5becd4339439bac81d52848948811716697ebc82cb3dd665c58f"),
+            ("0.1.6", "95dbde75099682510d2cd11c6620d0e7527b91401cb42843efcd708fbd710f6a"),
             ("0.1.5", "359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b"),
             ("0.1.4", "8c592159d74a75b031f5ae426ba5d88dbab0b13b3945d411d580aaa486d3a937"),
         ):
@@ -28,7 +29,7 @@ class WebReleaseTests(unittest.TestCase):
             self.assertEqual(web_release(name, release), release)
 
     def test_wrong_filename_version_and_supplied_digest_are_rejected(self):
-        for name in ("dcc-assistant-web-0.1.2.zip", "dcc-assistant-web-0.1.6.zip",
+        for name in ("dcc-assistant-web-0.1.2.zip", "dcc-assistant-web-0.1.99.zip",
                      "dcc-assistant-web-0.1.1.ZIP", "host.js"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 web_release(name)
@@ -48,7 +49,7 @@ class WebReleaseTests(unittest.TestCase):
         import types
         from unittest.mock import Mock
 
-        for release in (_web.STREAM, _web.WORKSPACE, _web.UNIFIED):
+        for release in (_web.STREAM, _web.WORKSPACE, _web.UNIFIED, _web.LINKED):
             with self.subTest(version=release.version):
                 pin = release._replace()
                 sdk = types.ModuleType("dcc_assistant_host")
