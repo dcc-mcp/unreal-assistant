@@ -77,6 +77,38 @@ def entry_styles(files):
     return [ref[2:] for ref in entry.styles]
 
 
+def _require_entry(files):
+    if any(not files.get(name) for name in _REQUIRED):
+        raise ValueError("Incomplete Assistant release")
+    return entry_styles(files)
+
+
+def _motion_pin(archive, expected):
+    """Only the active SDK can identify its private, oversized candidate."""
+    try:
+        from dcc_assistant_host import bundle, motion_archive
+    except ImportError as exc:
+        raise ValueError("Assistant archive size is too large for this SDK") from exc
+    pin = bundle.PIN
+    if (
+        type(pin) is not bundle.Release
+        or pin != motion_archive.MOTION
+        or (expected is not None and expected is not pin)
+        or archive.name != pin.filename
+        or archive.stat().st_size != motion_archive.SIZE
+    ):
+        raise ValueError("Assistant archive size is too large or has the wrong SDK pin")
+    return pin
+
+
+def dock_release(archive, expected=None):
+    """The SDK launcher opens its kit without supplying an explicit Release."""
+    archive = Path(archive)
+    if archive.name == _LEGACY.filename and archive.stat().st_size > MAX_ARCHIVE:
+        return _motion_pin(archive, expected)
+    return web_release(archive, expected)
+
+
 def _read_members(data):
     files = {}
     seen = set()
@@ -101,14 +133,23 @@ def _read_members(data):
                 raise ValueError("Invalid or duplicate Windows asset name")
             seen.add(name.lower())
             files[name] = package.read(item)
-    if any(not files.get(name) for name in _REQUIRED):
-        raise ValueError("Incomplete Assistant release")
     return files
 
 
 def read_archive(archive, release):
     """Hash and decompress the same bytes. A missing pin is for inspection only."""
     archive = Path(archive)
+    if release is not None and archive.name != release.filename:
+        raise ValueError("Unexpected Assistant release filename")
+    if archive.stat().st_size > MAX_ARCHIVE:
+        if release is None or archive.name != _LEGACY.filename:
+            raise ValueError("Assistant archive size is too large")
+        pin = _motion_pin(archive, release)
+        from dcc_assistant_host.motion_archive import read_pinned
+
+        # The SDK hashes and parses the same bounded bytes and checks every member.
+        files = read_pinned(archive, pin)
+        return pin.sha256, files, _require_entry(files)
     if release is not None:
         release = web_release(archive, release)
     with archive.open("rb") as source:
@@ -119,4 +160,4 @@ def read_archive(archive, release):
     if release is not None and digest != release.sha256:
         raise ValueError("Assistant archive digest (SHA-256) mismatch")
     files = _read_members(data)
-    return digest, files, entry_styles(files)
+    return digest, files, _require_entry(files)

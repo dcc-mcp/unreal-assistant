@@ -10,7 +10,7 @@ from weakref import ref
 
 from ._assets import dock_assets, trusted_fragment, verified_assets
 from ._editor import TITLE, instance_id, require_editor_thread
-from ._web import web_release
+from ._web import dock_release
 
 _VIEW = "DccBuddyUnreal"
 _METHODS = ("assistant.ready", "assistant.submit", "assistant.collect")
@@ -123,7 +123,7 @@ def show(archive, server, release=None):
     import unreal
 
     archive = Path(archive)
-    release = web_release(archive, release)
+    release = dock_release(archive, release)
     library = unreal.AuroraViewDockLibrary
     if _dock is not None:
         if (

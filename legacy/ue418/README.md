@@ -9,7 +9,14 @@ This companion is for the Windows 64-bit **Editor**. It opens an owned, resizabl
 - A matching AuroraView source checkout and Win64 Release build of `auroraview_ffi.dll` with the fixed asset capability. Install WebView2 separately. The staging probe verifies the feature before accepting the DLL.
 - Python 3.11+ on the **build** machine and the complete source checkout. Use
   `dcc-assistant-web-0.1.1.zip` for handoffs. The [reviewed ZIP table](../../README.md#reviewed-web-releases)
-  also retains 0.1.0. Native staging requires no installed Python SDK.
+  also retains 0.1.0. Staging those releases requires no installed Python SDK.
+- For the separate [local motion candidate](../../README.md#local-motion-candidate),
+  use the matching SDK from a verified kit on the build machine. A trusted
+  builder calls `stage(archive, bundle.PIN, ...)` with the actual SDK pin.
+  Its motion reader checks the exact size, hash and full asset inventory.
+  The published release CLI stays on the reviewed table. Unpinned inspection
+  cannot open archives over 8 MiB. Native build inputs and service receipt
+  checks still apply. Do not substitute this ZIP for the 0.1.1 handoff build.
 - A local Gateway and a configured model provider. Use the enabled Desktop broker or a trusted DCC Buddy service build. No engine binary, model or credential is part of this repository.
 
 ## Choose the native launcher

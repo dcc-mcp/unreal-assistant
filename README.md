@@ -101,6 +101,21 @@ only `host.js` and `assets/` on the packaged origin. See the
 [native build and offline checks](legacy/ue418/README.md#stage-and-build)
 for the per-member report and the real ZIP / SDK test.
 
+### Local motion candidate
+
+The separate [host SDK](https://github.com/dcc-mcp/dcc-assistant-host)
+motion preview uses Desktop mode and ships no standalone service. Keep its
+SDK, dock and ZIP together. The candidate shares the 0.1.0 filename with
+the original release. It is **not** a third entry in the reviewed table.
+For this oversized ZIP the dock uses the active SDK's exact
+`bundle.PIN` object, even when called without a release argument by the
+kit launcher. A supplied copy of the pin is rejected. The SDK verifies the
+reviewed filename, exact byte count, SHA-256 and every member against its
+motion lock. Ordinary archives and unpinned inspection keep the 8 MiB limit.
+
+The motion preview does not establish handoff support. Use the reviewed
+0.1.1 Web build with a compatible SDK and broker to verify handoff v1.
+
 Repeated registration updates the existing action. Opening the same release
 for the same active server reuses its dock. The bridge binds the current
 process and the adapter's complete nonzero UUID. A stopped or replaced
