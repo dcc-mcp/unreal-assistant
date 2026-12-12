@@ -2,19 +2,22 @@
 
 import argparse
 import hashlib
-import io
 import json
-import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
-import zipfile
-from html.parser import HTMLParser
 from pathlib import Path
 
-from native_inputs import sha256, validate_win64_dll
+# Use the checkout's release table even from an isolated build interpreter.
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "src")]
+try:
+    from native_inputs import sha256, validate_win64_dll
+    from ue418_offline import build_module
+    from unreal_assistant._web import entry_styles, read_archive, web_release
+finally:
+    del sys.path[:2]
 
 PLUGIN = "AuroraViewAssistant418"
 TEMPLATE = Path(__file__).resolve().parents[1] / "legacy/ue418"
@@ -23,73 +26,11 @@ DLL = Path("ThirdParty/AuroraView/auroraview_ffi.dll")
 WEB = Path("Resources/Assistant")
 PANEL = "assistant-entry.html"
 BRIDGE = "assistant-entry.js"
-MAX_ARCHIVE = 8 * 1024 * 1024
-MAX_UNPACKED = 32 * 1024 * 1024
-RESERVED = re.compile(r"(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\.|$)", re.I)
-REQUIRED = {"index.html", "host.js", "LICENSE", "NOTICE", "legal/THIRD-PARTY-NOTICES.txt"}
-
-
-class _Entry(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.modules = []
-        self.styles = []
-        self.references = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "base":
-            raise ValueError("Assistant entry cannot redirect its asset base")
-        self.references.extend(value for name, value in attrs if name in ("src", "href"))
-        props = dict(attrs)
-        if tag == "script" and props.get("type") == "module":
-            self.modules.append(props.get("src"))
-        if tag == "link" and props.get("rel") == "stylesheet":
-            self.styles.append(props.get("href"))
-
-
-def _read_archive(archive, release):
-    if release is not None and archive.name != release.filename:
-        raise ValueError("Unexpected Assistant release filename")
-    with archive.open("rb") as source:
-        data = source.read(MAX_ARCHIVE + 1)
-    if len(data) > MAX_ARCHIVE:
-        raise ValueError("Assistant archive is too large")
-    digest = hashlib.sha256(data).hexdigest()
-    if release is not None and digest != release.sha256:
-        raise ValueError("Assistant archive SHA-256 mismatch")
-
-    files = {}
-    seen = set()
-    with zipfile.ZipFile(io.BytesIO(data)) as package:
-        entries = package.infolist()
-        if len(entries) > 512 or sum(item.file_size for item in entries) > MAX_UNPACKED:
-            raise ValueError("Assistant archive exceeds resource limits")
-        for item in entries:
-            name = item.filename
-            if (name != item.orig_filename or len(name) > 240 or name.lower() in seen
-                    or stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG)
-                    or any(not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", part)
-                           or part.endswith(".") or RESERVED.match(part) for part in name.split("/"))):
-                raise ValueError("Invalid or duplicate Windows asset name")
-            seen.add(name.lower())
-            files[name] = package.read(item)
-
-    if any(not files.get(name) for name in REQUIRED):
-        raise ValueError("Incomplete Assistant release")
-    entry = _Entry()
-    entry.feed(files["index.html"].decode("utf-8"))
-    entry.close()
-    if (not entry.modules or not entry.styles
-            or any(not ref or not ref.startswith("./assets/") for ref in entry.modules + entry.styles)
-            or any(not ref or not ref.startswith("./") or not files.get(ref[2:])
-                   for ref in entry.references)):
-        raise ValueError("Missing or nonlocal Assistant entry assets")
-    return digest, files
 
 
 def inspect_archive(archive):
     """Read-only structural check. This result never authorizes staging."""
-    digest, files = _read_archive(archive, None)
+    digest, files, _ = read_archive(archive, None)
     return {"sha256": digest, "members": len(files), "unpacked_bytes": sum(map(len, files.values())),
             "release_authorized": False, "status": "structure_only"}
 
@@ -98,14 +39,11 @@ def _panel_files(files):
     """Generate a closed local document alongside the original archive."""
     if {PANEL, BRIDGE}.intersection(name.lower() for name in files):
         raise ValueError("Reserved native entry filename")
-    entry = _Entry()
-    entry.feed(files["index.html"].decode("utf-8"))
-    entry.close()
-    styles = "".join(f'<link rel="stylesheet" href="{ref}">' for ref in entry.styles)
+    styles = "".join(f'<link rel="stylesheet" href="./{name}">' for name in entry_styles(files))
     html = (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>Unreal AI Assistant</title>' + styles +
+        '<title>DCC Buddy</title>' + styles +
         f'<script type="module" src="./{BRIDGE}"></script></head>'
         '<body><main id="root">Unreal 助手 · 正在连接</main></body></html>'
     )
@@ -131,7 +69,9 @@ sys.exit(0 if api.av_abi_version() == 1 and api.av_client_features() & 1 else 1)
         raise ValueError("Use a release auroraview_ffi.dll with native fixed_assets support")
 
 
-def stage(archive, release, auroraview_root, runtime, destination, adapter_root=None, service=None):
+def stage(archive, release, auroraview_root, runtime, destination, adapter_root=None,
+          service=None, service_sha256=None, *, service_receipt=None,
+          ubt_plugin_root=None, engine_root=None):
     """Called by a trusted installer with its reviewed release and local native build."""
     if release is None:
         raise ValueError("A reviewed Assistant release pin is required")
@@ -139,7 +79,19 @@ def stage(archive, release, auroraview_root, runtime, destination, adapter_root=
         raise ValueError("Use a new plugin directory")
     if runtime.name != DLL.name:
         raise ValueError("Expected the native auroraview_ffi.dll")
-    digest, files = _read_archive(archive, release)
+    digest, files, _ = read_archive(archive, release)
+    if service_receipt is not None:
+        receipt = json.loads(service_receipt.read_text(encoding="utf-8-sig"))
+        if (not isinstance(receipt, dict) or receipt.get("web_sha256") != digest
+                or not isinstance(receipt.get("service_sha256"), str)
+                or (service_sha256 is not None and receipt["service_sha256"] != service_sha256)):
+            raise ValueError("DCC Buddy build receipt does not match the web and service pair")
+        service_sha256 = receipt["service_sha256"]
+    if service_sha256 is not None and service is None:
+        raise ValueError("A service digest requires --assistant-service")
+    if ubt_plugin_root is not None or engine_root is not None:
+        if not (adapter_root and ubt_plugin_root and engine_root):
+            raise ValueError("Offline build needs the native adapter, UBT plugin and engine roots")
     with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
         root = Path(temp) / PLUGIN
         private = root / MODULE / "Private"
@@ -194,8 +146,11 @@ def stage(archive, release, auroraview_root, runtime, destination, adapter_root=
             if service.name != "dcc-buddy-service.exe" or not service.is_file() or service.is_symlink():
                 raise ValueError("Expected a trusted dcc-buddy-service.exe")
             helper = DLL.parent / service.name
+            expected = sha256(service) if service_sha256 is None else service_sha256
             shutil.copyfile(service, root / helper)
-            manifest.append((helper.as_posix(), sha256(root / helper)))
+            if sha256(root / helper) != expected:
+                raise ValueError("DCC Buddy service SHA-256 mismatch")
+            manifest.append((helper.as_posix(), expected))
         for name, content in sorted(files.items()):
             asset = WEB / name
             (root / asset.parent).mkdir(parents=True, exist_ok=True)
@@ -208,6 +163,8 @@ def stage(archive, release, auroraview_root, runtime, destination, adapter_root=
             encoding="ascii",
         )
         (root / "AssistantRelease.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+        if ubt_plugin_root is not None:
+            build_module(root, ubt_plugin_root, engine_root)
         root.rename(destination)
 
 
@@ -218,18 +175,31 @@ if __name__ == "__main__":
     parser.add_argument("--runtime", type=Path)
     parser.add_argument("--dcc-mcp-unreal-root", type=Path, help="Trusted checkout matching the installed adapter.")
     parser.add_argument("--assistant-service", type=Path, help="Trusted Windows DCC Buddy broker from the same build.")
+    parser.add_argument("--assistant-service-sha256", help="Expected SHA-256 of the local broker build.")
+    parser.add_argument("--service-receipt", type=Path,
+                        help="Trusted broker build-receipt.json binding the service and web SHA-256.")
+    parser.add_argument("--ubt-plugin-root", type=Path,
+                        help="Recompile using a trusted UE 4.18.3 UBT HostProject plugin build.")
+    parser.add_argument("--engine-root", type=Path, help="Matching installed editor root for --ubt-plugin-root.")
+    parser.add_argument("--verify-release", action="store_true",
+                        help="Check the reviewed ZIP and report each member without staging.")
     parser.add_argument("--output", type=Path, help="Fresh plugin directory. Omit for read-only inspection.")
     args = parser.parse_args()
-    if args.output is None:
+    if args.verify_release:
+        if args.output is not None:
+            parser.error("Use --verify-release separately from --output")
+        pin = web_release(args.archive)
+        digest, files, styles = read_archive(args.archive, pin)
+        print(json.dumps({"version": pin.version, "sha256": digest, "styles": styles,
+                          "members": {name: hashlib.sha256(data).hexdigest()
+                                      for name, data in sorted(files.items())}}, indent=2))
+    elif args.output is None:
         print(json.dumps(inspect_archive(args.archive), indent=2))
     else:
         if not args.auroraview_root or not args.runtime:
             parser.error("Staging requires --auroraview-root and --runtime")
-        try:
-            from dcc_assistant_host.bundle import PIN
-        except ImportError:
-            parser.error("Staging needs the trusted host package providing dcc_assistant_host.bundle.PIN")
-        if PIN is None:
-            parser.error("No reviewed Assistant release is pinned in the host package")
-        stage(args.archive, PIN, args.auroraview_root, args.runtime, args.output,
-              args.dcc_mcp_unreal_root, args.assistant_service)
+        stage(args.archive, web_release(args.archive), args.auroraview_root, args.runtime,
+              args.output, args.dcc_mcp_unreal_root, args.assistant_service,
+              args.assistant_service_sha256, service_receipt=args.service_receipt,
+              ubt_plugin_root=args.ubt_plugin_root,
+              engine_root=args.engine_root)

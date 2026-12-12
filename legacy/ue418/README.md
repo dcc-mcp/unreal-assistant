@@ -7,7 +7,9 @@ This companion is for the Windows 64-bit **Editor**. It opens an owned, resizabl
 - A 4.18 development editor, matching MSVC build tools and Windows SDK. The validation build targeted 4.18.3, build ID `3709383`. Build against the actual editor that will load the plugin.
 - A compatible [DCC-MCP Unreal](https://github.com/dcc-mcp/dcc-mcp-unreal/pull/310) editor plugin with `IDccMcpUnrealIdentity418.h`, plus a launcher with native skill discovery. The launcher must own the registered server directly or as its immediate child.
 - A matching AuroraView source checkout and Win64 Release build of `auroraview_ffi.dll` with the fixed asset capability. Install WebView2 separately. The staging probe verifies the feature before accepting the DLL.
-- [DCC Assistant Host](https://github.com/dcc-mcp/dcc-assistant-host) and Python 3.11+ on the **build** machine. Use the reviewed web archive `dcc-assistant-web-0.1.0.zip`, SHA-256 `11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2`.
+- Python 3.11+ on the **build** machine and the complete source checkout. Use
+  `dcc-assistant-web-0.1.1.zip` for handoffs. The [reviewed ZIP table](../../README.md#reviewed-web-releases)
+  also retains 0.1.0. Native staging requires no installed Python SDK.
 - A local Gateway and a configured model provider. Use the enabled Desktop broker or a trusted DCC Buddy service build. No engine binary, model or credential is part of this repository.
 
 ## Choose the native launcher
@@ -18,7 +20,58 @@ The C++ handoff test confirmed a distinct interpreter launcher and server proces
 
 ## Stage and build
 
-From this repository set `$av`, `$adapter`, `$runtime`, `$archive` and `$engine` to your trusted checkouts, build inputs and 4.18 installation. Choose a short, fresh output path on a local drive. Use a clean plugin source directory and a separate build output. Never replace a plugin while that project is open.
+Run from this repository. Set `$av` and `$adapter` to your matching AuroraView
+and DCC-MCP Unreal checkouts, `$runtime` to the reviewed `auroraview_ffi.dll`,
+`$archive` to the reviewed web ZIP and `$engine` to the installation directory
+containing `Engine/`. Use a fresh local output directory. Never replace a
+plugin while that project is open.
+
+For a standalone build, set `$broker` to the trusted build directory containing
+`dcc-buddy-service.exe` and `build-receipt.json`. Confirm the receipt through
+the release channel before use. The builder checks its `web_sha256` against
+the pinned archive and `service_sha256` against the copied executable. The
+optional `--assistant-service-sha256` argument adds an independent digest
+constraint. For Desktop-managed sessions omit all three service options.
+
+### Offline rebuild using existing UBT inputs
+
+For the same installed UE 4.18.3 build and unchanged module rules, set
+`$ubt` to the trusted **HostProject/Plugins/AuroraViewAssistant418** directory
+from a previous native-owner BuildPlugin run. It must still point to the
+original engine and contain the UBT unity compiler and DLL linker responses,
+definitions and `Binaries/Win64/UE4Editor.modules`. Use the original x64 MSVC
+developer shell. The tested toolchain used Visual Studio 2017 Build Tools
+14.16, Windows SDK 8.1 and the installed Windows 10 UCRT.
+
+```powershell
+$source = Join-Path $stage 'AuroraViewAssistant418'
+$service = Join-Path $broker 'dcc-buddy-service.exe'
+$receipt = Join-Path $broker 'build-receipt.json'
+python -I -B -S scripts/stage_ue418_assistant.py $archive --verify-release
+if ($LASTEXITCODE) { throw 'Web verification failed' }
+$inputs = @(
+  $archive, '--auroraview-root', $av, '--runtime', $runtime,
+  '--dcc-mcp-unreal-root', $adapter, '--assistant-service', $service,
+  '--service-receipt', $receipt, '--assistant-service-sha256', $serviceSha,
+  '--ubt-plugin-root', $ubt, '--engine-root', $engine, '--output', $source
+)
+python -I -B -S scripts/stage_ue418_assistant.py @inputs
+if ($LASTEXITCODE) { throw 'Offline build failed' }
+```
+
+Create `$stage` first. Set `$serviceSha` to the reviewed lowercase service
+digest or remove the independent digest argument if using the receipt alone.
+The script compiles one new unity object and links a new Win64 module with
+the existing UBT flags, shared PCH and engine libraries. It leaves the prior
+build and installed engine untouched. The output includes fresh binaries,
+the module map and all staged resources. This path does not run UBT or
+AutomationTool, regenerate engine inputs or start an editor. Changing
+toolchains, module rules or engine builds requires a fresh UBT build.
+
+### Full BuildPlugin path
+
+Without matching UBT inputs, stage source first and use the standard engine
+build process on your build machine. Choose a separate fresh `$out`.
 
 ```powershell
 $descriptor = Join-Path $stage "AuroraViewAssistant418\AuroraViewAssistant418.uplugin"
@@ -28,14 +81,19 @@ $inputs = @(
   "--dcc-mcp-unreal-root", $adapter, "--output", $source
 )
 # For a standalone build, also supply the reviewed local service.
-# $inputs += @("--assistant-service", $service)
-python -B scripts/stage_ue418_assistant.py @inputs
+# $inputs += @("--assistant-service", $service, "--service-receipt", $receipt)
+python -I -B -S scripts/stage_ue418_assistant.py @inputs
 if ($LASTEXITCODE) { throw "Staging failed" }
 & "$engine\Engine\Binaries\DotNET\AutomationTool.exe" BuildPlugin "-Plugin=$descriptor" "-Package=$out" -NoTargetPlatforms -nocompile
 if ($LASTEXITCODE) { throw "Editor build failed" }
 ```
 
-The staging tool reads the pin from the installed SDK. It preserves the original archive members and licenses and adds the plugin-owned entry page. It records the exact DLL, service and asset hashes in generated native input. Rebuild after changing any input. Running the tool with only a ZIP reports its structure and does not approve it. Omitting the adapter source selects the disconnected diagnostic build.
+The staging tool uses the same ZIP pins as the UE5 dock. It preserves archive
+members and licenses and adds a plugin-owned entry page. It compiles the
+exact runtime, optional service and asset hashes into the module. Rebuild
+after changing any input. Passing only a ZIP reports its structure without
+approving it. Omitting the adapter source selects the disconnected diagnostic
+build.
 
 ## Install in an isolated project
 
@@ -57,8 +115,16 @@ From an x64 MSVC development shell run the following.
 
 ```powershell
 python -B tests/ue418_assistant_test.py
-python -B tests/ue418/verify_native.py --auroraview-root $av --engine-root $engine --dcc-mcp-unreal-root $adapter
-python -B tests/ue418/session_test.py --engine-root $engine
+python -B -S tests/ue418/verify_native.py --auroraview-root $av --engine-root $engine --dcc-mcp-unreal-root $adapter --archive $archive --no-listen
+python -I -B -S tests/ue418/session_test.py --engine-root $engine --no-listen
+python -I -B -S tests/verify_web_release.py $archive --sdk-wheel $sdk --sdk-sha256 $sdkSha --plugin $source --service-sha256 $serviceSha
 ```
 
-The first suite validates staging and resource limits. The native suites compile against installed engine headers and exercise lifecycle, cancellation, strict request validation and session handoff using temporary local fixtures. They do not certify a real GPU, editor or model.
+Use a trusted handoff-capable SDK wheel and its SHA-256 for `$sdk` and
+`$sdkSha`. Omit the service digest in the last test for a Desktop-only build.
+The mock ABI test verifies the exact fixed resource list without creating a
+renderer. The session test runs the native handoff cases through pipes with
+no WinHTTP or TCP listener. Omitting `--no-listen` runs the separate loopback
+transport tests. The final test checks original ZIP bytes, generated entries,
+the compiled file hashes and the UE5 SDK contract. None of these checks
+certifies GPU rendering, editor ownership or live service authorization.

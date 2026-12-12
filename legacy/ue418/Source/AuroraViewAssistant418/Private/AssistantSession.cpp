@@ -21,6 +21,9 @@ using FArray = TArray<FValue>;
 constexpr int32 MaxText = 4096;
 constexpr int32 MaxImage = 1024 * 1024;
 constexpr int32 MaxSessions = 16;
+constexpr int32 MaxTargets = 7;
+constexpr int32 MaxHandoffs = 16;
+constexpr int32 MaxNoteBytes = 2048;
 constexpr size_t MaxRequest = 2 * 1024 * 1024;
 constexpr uint32 MaxResponse = 4 * 1024 * 1024;
 const TCHAR* const AgentId = TEXT("dcc-assistant");
@@ -214,6 +217,192 @@ FString InstanceId(const FRegistration& Owner)
         .ToString(EGuidFormats::DigitsWithHyphens).ToLower();
 }
 
+bool Uuid(const FString& Text)
+{
+    // ParseExact in 4.18 indexes the separators before checking the length.
+    FGuid Id;
+    return Text.Len() == 36 && FGuid::ParseExact(Text, EGuidFormats::DigitsWithHyphens, Id)
+        && Id.IsValid() && Same(Text, Id.ToString(EGuidFormats::DigitsWithHyphens).ToLower());
+}
+
+bool Digest(const FString& Text)
+{
+    if (Text.Len() != 64) return false;
+    for (TCHAR C : Text)
+        if (!FChar::IsHexDigit(C)) return false;
+    return true;
+}
+
+struct FPeer
+{
+    FString Host;
+    FString Instance;
+    int64 Pid = 0;
+
+    bool Parse(const FObject& Row)
+    {
+        Host = String(Row, TEXT("dccType"));
+        Instance = String(Row, TEXT("instanceId"));
+        return (Same(Host, TEXT("maya")) || Same(Host, TEXT("unreal")) || Same(Host, TEXT("houdini"))
+            || Same(Host, TEXT("3dsmax")) || Same(Host, TEXT("blender")))
+            && Uuid(Instance) && Integer(Row, TEXT("pid"), Pid) && Pid > 0 && Pid <= MAX_uint32;
+    }
+
+    bool IsOwner(const FRegistration& Owner) const
+    {
+        return Same(Host, TEXT("unreal")) && Pid == Owner.HostPid
+            && Same(Instance, InstanceId(Owner));
+    }
+
+    bool IsRemote(const FRegistration& Owner) const
+    {
+        // A peer must be a distinct registered process. A mismatched host
+        // string cannot turn this instance or PID into another destination.
+        return Pid != Owner.HostPid && !Same(Instance, InstanceId(Owner));
+    }
+
+    void Project(const FObject& Public) const
+    {
+        Public->SetStringField(TEXT("dccType"), Host);
+        Public->SetStringField(TEXT("instanceId"), Instance);
+        Public->SetNumberField(TEXT("pid"), static_cast<double>(Pid));
+    }
+};
+
+// Rebuild public rows from typed fields. The label and short display detail
+// never select a process. Only the opaque id from this grant can be sent.
+bool ProjectCard(const FObject& Row, const FObject& Public, bool WithDigest)
+{
+    const auto Label = Field(Row, TEXT("label"), EJson::String);
+    const auto Detail = Field(Row, TEXT("detail"), EJson::String);
+    const FString Id = String(Row, TEXT("id"));
+    if (!Uuid(Id) || !Label.IsValid() || Label->AsString().TrimStartAndEnd().IsEmpty()
+        || !Detail.IsValid()) return false;
+    Public->SetStringField(TEXT("id"), Id);
+    Public->SetField(TEXT("label"), Label);
+    Public->SetField(TEXT("detail"), Detail);
+    if (WithDigest)
+    {
+        const FString Hash = String(Row, TEXT("sha256"));
+        if (!Digest(Hash)) return false;
+        Public->SetStringField(TEXT("sha256"), Hash);
+    }
+    return true;
+}
+
+// Optional broker provenance is display-only. Never add any of these
+// fields to the selector lists or accept them in a send context.
+bool ProjectOrigin(const FObject& Row, const FObject& Public, const FString& Sender,
+    const FString& SenderSession = FString())
+{
+    const auto MatchIfPresent = [&](const TCHAR* Name, const FString& Expected)
+    {
+        if (!Row->HasField(Name)) return true;
+        if (!Same(String(Row, Name), Expected)) return false;
+        Public->SetStringField(Name, Expected);
+        return true;
+    };
+    if (!MatchIfPresent(TEXT("clientId"), Sender)
+        || !MatchIfPresent(TEXT("recordId"), String(Row, TEXT("id")))
+        || !MatchIfPresent(TEXT("kind"), TEXT("handoff"))) return false;
+    if (Row->HasField(TEXT("contextId")))
+    {
+        const FString Context = String(Row, TEXT("contextId"));
+        // Only the sending host can also check its own session selection.
+        if (!Identifier(Context) || (!SenderSession.IsEmpty() && !Same(Context, SenderSession)))
+            return false;
+        Public->SetStringField(TEXT("contextId"), Context);
+    }
+    return true;
+}
+
+bool ProjectIncoming(const FObject& Row, const FRegistration& Owner, const FObject& Public)
+{
+    FPeer Source, Target;
+    const auto Note = Field(Row, TEXT("note"), EJson::String);
+    if (!Source.Parse(Child(Row, TEXT("source"))) || !Source.IsRemote(Owner)
+        || !Target.Parse(Child(Row, TEXT("target"))) || !Target.IsOwner(Owner)
+        || !ProjectOrigin(Row, Public, Source.Instance)
+        || !Note.IsValid() || (!Note->AsString().IsEmpty() && !Fits(Note->AsString(), MaxNoteBytes)))
+        return false;
+    auto From = MakeShared<FJsonObject>();
+    auto To = MakeShared<FJsonObject>();
+    Source.Project(From);
+    Target.Project(To);
+    Public->SetObjectField(TEXT("source"), From);
+    Public->SetObjectField(TEXT("target"), To);
+    // Legacy brokers may still include text. Only an explicit reference
+    // may resolve it in the broker, never publish it in the picker.
+    Public->SetStringField(TEXT("note"), TEXT(""));
+    return true;
+}
+
+struct FHandoffs
+{
+    TArray<FString> Targets;
+    TArray<FString> Incoming;
+
+    bool Project(const FObject& Source, const FObject& Composer, const FRegistration& Owner,
+        const FString& Selected)
+    {
+        if (Source->HasField(TEXT("targets")))
+        {
+            const auto* Rows = Array(Source, TEXT("targets"));
+            if (!Rows || Rows->Num() > MaxTargets) return false;
+            FArray Public;
+            TArray<FString> Instances;
+            for (const auto& Value : *Rows)
+            {
+                const auto Row = ObjectOf(Value);
+                auto Item = MakeShared<FJsonObject>();
+                FPeer Peer;
+                if (!Peer.Parse(Row) || !ProjectCard(Row, Item, false)) return false;
+                if (Peer.IsOwner(Owner)) continue;
+                const FString Id = String(Row, TEXT("id"));
+                if (!Peer.IsRemote(Owner) || Instances.Contains(Peer.Instance) || Targets.Contains(Id))
+                    return false;
+                Instances.Add(Peer.Instance);
+                Targets.Add(Id);
+                Peer.Project(Item);
+                Public.Add(MakeShared<FJsonValueObject>(Item));
+            }
+            Composer->SetArrayField(TEXT("targets"), Public);
+        }
+        if (Source->HasField(TEXT("handoffs")))
+        {
+            const auto* Rows = Array(Source, TEXT("handoffs"));
+            if (!Rows || Rows->Num() > MaxHandoffs) return false;
+            FArray Public;
+            for (const auto& Value : *Rows)
+            {
+                const auto Row = ObjectOf(Value);
+                auto Item = MakeShared<FJsonObject>();
+                if (!ProjectCard(Row, Item, true) || !ProjectIncoming(Row, Owner, Item)) return false;
+                const FString Id = String(Row, TEXT("id"));
+                if (Incoming.Contains(Id) || Targets.Contains(Id)) return false;
+                Incoming.Add(Id);
+                Public.Add(MakeShared<FJsonValueObject>(Item));
+            }
+            Composer->SetArrayField(TEXT("handoffs"), Public);
+        }
+        if (!Selected.IsEmpty() && Source->HasField(TEXT("lastHandoff")))
+        {
+            const auto Row = Child(Source, TEXT("lastHandoff"));
+            auto Last = MakeShared<FJsonObject>();
+            if (!ProjectCard(Row, Last, true)
+                || !ProjectOrigin(Row, Last, InstanceId(Owner), Selected)) return false;
+            Composer->SetObjectField(TEXT("lastHandoff"), Last);
+        }
+        return true;
+    }
+
+    static bool Allows(const TArray<FString>& Ids, const FString& Id)
+    {
+        // Unlike FString::operator== the wire capability is case-sensitive.
+        return Ids.FindByPredicate([&](const FString& Item) { return Same(Item, Id); }) != nullptr;
+    }
+};
+
 struct FConversation
 {
     FString Id;
@@ -248,8 +437,9 @@ struct FComposer
     int64 ImageBytes = 0;
     bool Available = false;
     bool HasSkill = false;
+    FHandoffs Handoffs;
 
-    bool Project(const FObject& Snapshot, const FObject& View)
+    bool Project(const FObject& Snapshot, const FObject& View, const FRegistration* HandoffOwner)
     {
         if (!Snapshot->HasField(TEXT("composer"))) return true;
         const auto Source = Child(Snapshot, TEXT("composer"));
@@ -275,19 +465,32 @@ struct FComposer
         Composer->SetNumberField(TEXT("attachmentBytes"), static_cast<double>(TextBytes));
         Composer->SetNumberField(TEXT("imageBytes"), static_cast<double>(ImageBytes));
         Composer->SetArrayField(TEXT("skills"), PublicSkills);
+        if (HandoffOwner && !Handoffs.Project(Source, Composer, *HandoffOwner,
+            String(Snapshot, TEXT("sessionId")))) return false;
         View->SetObjectField(TEXT("composer"), Composer);
         Available = true;
         return true;
     }
 
-    bool ValidContext(const FObject& Context, const FList& Sessions, const FString& Selected) const
+    bool ValidContext(const FObject& Context, const FList& Sessions, const FString& Selected,
+        const FString& Text) const
     {
-        if (!Available || !Context.IsValid() || Context->Values.Num() != 3) return false;
+        if (!Available || !Context.IsValid()) return false;
+        const bool Share = Context->HasField(TEXT("handoffTargetId"));
+        const bool Reference = Context->HasField(TEXT("handoffId"));
+        if ((Share && Reference) || Context->Values.Num() != (Share || Reference ? 4 : 3))
+            return false;
         const auto* Refs = Array(Context, TEXT("referenceSessionIds"));
         const auto* Skills = Array(Context, TEXT("skillIds"));
         const auto* Files = Array(Context, TEXT("attachments"));
         if (!Refs || Refs->Num() > 8 || !Skills || Skills->Num() > 1 || !Files || Files->Num() > 8)
             return false;
+        if (Share)
+            return !Refs->Num() && !Skills->Num() && !Files->Num()
+                && Fits(Text.TrimStartAndEnd(), MaxNoteBytes)
+                && FHandoffs::Allows(Handoffs.Targets, String(Context, TEXT("handoffTargetId")));
+        if (Reference && (Refs->Num()
+            || !FHandoffs::Allows(Handoffs.Incoming, String(Context, TEXT("handoffId"))))) return false;
         for (const auto& Ref : *Refs)
         {
             if (Ref->Type != EJson::String) return false;
@@ -315,7 +518,7 @@ struct FComposer
             }
             else
             {
-                if (!Same(Encoding, TEXT("base64")) || HasImage || !ImageSize(Data, ImageBytes)
+                if (Reference || !Same(Encoding, TEXT("base64")) || HasImage || !ImageSize(Data, ImageBytes)
                     || !(Same(Mime, TEXT("image/png")) || Same(Mime, TEXT("image/jpeg"))
                         || Same(Mime, TEXT("image/webp")))) return false;
                 HasImage = true;
@@ -433,7 +636,7 @@ struct FSnapshot
         const auto* Messages = Array(Data, TEXT("messages"));
         const auto* Runs = Array(Data, TEXT("runs"));
         if (!Same(String(Agent, TEXT("id")), AgentId) || !Rows || Rows->Num() > MaxSessions
-            || !Messages || !Runs || !Composer.Project(Data, View)) return false;
+            || !Messages || !Runs) return false;
         if (Selected.IsEmpty())
         {
             if (!Field(Data, TEXT("sessionId"), EJson::Null).IsValid() || Messages->Num() || Runs->Num())
@@ -548,15 +751,22 @@ struct FState
     FSnapshot Snapshot;
     bool Ready = false;
     bool Retired = false;
+    bool HandoffV1 = false;
+
+    void ClearView()
+    {
+        HandoffV1 = false;
+        Ready = false;
+        Selected.Empty();
+        Snapshot = FSnapshot();
+    }
 
     void Forget()
     {
         if (!Grant.empty()) SecureZeroMemory(&Grant[0], Grant.size());
         Grant.clear();
         Expires = FDateTime(0);
-        Selected.Empty();
-        Snapshot = FSnapshot();
-        Ready = false;
+        ClearView();
         NextBootstrap = 0;
     }
 
@@ -600,7 +810,14 @@ struct FState
         {
             if (Reply.Status == 409 && !Ok->AsBool()
                 && Same(String(Child(Response, TEXT("error")), TEXT("code")), TEXT("instance_unavailable")))
-                Retired = true; // retain the original authority for Close only
+            {
+                // A handoff can lose the other editor between read and send.
+                // Dispatch has already dropped the selectors. Only a new read
+                // can revalidate our own registration, never replay the write.
+                const auto Context = Child(Payload, TEXT("context"));
+                if (!Context.IsValid() || (!Context->HasField(TEXT("handoffTargetId"))
+                    && !Context->HasField(TEXT("handoffId")))) Retired = true;
+            }
             return {};
         }
         return Child(Response, TEXT("data"));
@@ -618,6 +835,8 @@ struct FState
             if (!((C >= '0' && C <= '9') || (C >= 'a' && C <= 'f'))) return false;
         Grant.reserve(64);
         for (TCHAR C : Token) Grant.push_back(static_cast<char>(C));
+        int64 Version = 0;
+        HandoffV1 = Integer(Data, TEXT("handoffVersion"), Version) && Version == 1;
         return true;
     }
 
@@ -625,11 +844,13 @@ struct FState
     {
         auto Selection = MakeShared<FJsonObject>();
         if (!Selected.IsEmpty()) Selection->SetStringField(TEXT("sessionId"), Selected);
+        if (HandoffV1) Selection->SetNumberField(TEXT("handoffVersion"), 1);
         const auto Data = Post(Call, TEXT("getSnapshot"), Selection);
         if (!Data.IsValid()) return false;
         FSnapshot Next;
         auto View = MakeShared<FJsonObject>();
-        if (!Next.Project(Data, Selected, Snapshot, View)) return false;
+        if (!Next.Project(Data, Selected, Snapshot, View)
+            || !Next.Composer.Project(Data, View, HandoffV1 ? &Owner : nullptr)) return false;
         if (!Next.Run.Key.IsEmpty())
         {
             auto Page = MakeShared<FJsonObject>();
@@ -650,6 +871,7 @@ struct FState
     bool Read(const FCall& Call, std::string& Result)
     {
         Ready = false;
+        Snapshot.Composer = FComposer();
         if (!Grant.empty() && FDateTime::UtcNow() >= Expires) Forget();
         if (Grant.empty() && !Connect(Call)) return false;
         if (ReadOnce(Call, Result)) return true;
@@ -666,6 +888,7 @@ struct FState
         const int32 Count = Intent->Values.Num();
         auto Payload = MakeShared<FJsonObject>();
         const TCHAR* Operation = nullptr;
+        bool Sharing = false;
         if (Same(Type, TEXT("cancel")))
         {
             if (Count != 3 || !Snapshot.Run.CanCancel || !Same(Id, Selected)
@@ -696,7 +919,8 @@ struct FState
             if (Count == 4)
             {
                 const auto Context = Child(Intent, TEXT("context"));
-                if (!Snapshot.Composer.ValidContext(Context, Snapshot.Sessions, Selected)) return false;
+                if (!Snapshot.Composer.ValidContext(Context, Snapshot.Sessions, Selected, Text)) return false;
+                Sharing = Context->HasField(TEXT("handoffTargetId"));
                 Payload->SetObjectField(TEXT("context"), Context);
             }
             else if (Count != 3) return false;
@@ -713,8 +937,14 @@ struct FState
         else return false;
 
         Ready = false; // even a lost reply must be reconciled by a new read
+        Snapshot.Composer = FComposer();
         const auto Data = Post(Call, Operation, Payload);
         if (!Data.IsValid()) return false;
+        // A read-only delivery creates no model run. The next snapshot owns
+        // the display receipt, which never authorizes a reference by itself.
+        if (Sharing)
+            return Data->Values.Num() == 3 && Same(String(Data, TEXT("status")), TEXT("delivered"))
+                && Uuid(String(Data, TEXT("handoffId"))) && Digest(String(Data, TEXT("sha256")));
         const FString Returned = String(Data, TEXT("sessionId"));
         if (Same(Type, TEXT("createSession")) || Same(Type, TEXT("openSession")))
         {
@@ -734,6 +964,7 @@ struct FState
             || (Owner.Generation && !Owner.Matches(Call.Bound)))
         {
             Retired = true;
+            ClearView();
             return false;
         }
         const bool Reading = Method == "assistant.read";
@@ -752,6 +983,7 @@ struct FState
         }
         const bool Success = Reading ? Read(Call, Result) : Dispatch(Call, Params);
         if (Call.Cancelled.load() || !Owner.Matches(Call.Bound)) Retired = true;
+        if (Retired) ClearView(); // keep only the original authority for Close
         if (!Grant.empty() && !Endpoint.Current(Call.Bound)) Forget();
         if (Retired || !Success || Grant.empty()) return false;
         if (!Reading) Result = "null";

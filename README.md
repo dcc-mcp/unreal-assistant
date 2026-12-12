@@ -20,6 +20,8 @@ Importing `unreal_assistant` does not start an adapter, service or window.
 - `dcc-assistant-host==0.1.0` (the wheel's sole Python dependency), the
   matching reviewed web ZIP and a local DCC Buddy service for live sessions.
   The service controls access. A running adapter alone cannot grant access.
+  For handoffs, use the SDK build with handoff v1 support and a matching
+  broker. Verify the SDK wheel digest against your distribution's build record.
 
 The Unreal SDK, editor plugins, service and web files ship separately.
 
@@ -44,7 +46,7 @@ stage/
     unreal_assistant/
       resources/Content/Python/dcc_buddy_unreal.py
   unreal/
-    dcc-assistant-web-0.1.0.zip
+    dcc-assistant-web-0.1.1.zip
 ```
 
 The optional plugin hook is wheel package data. The installer can copy
@@ -63,11 +65,10 @@ current editor's server and return `None` while it is unavailable.
 from pathlib import Path
 
 import unreal_assistant
-from dcc_assistant_host.bundle import PIN
 
 
 def on_editor_ready(install_root, get_server):
-    archive = Path(install_root) / "unreal" / PIN.filename
+    archive = Path(install_root) / "unreal" / unreal_assistant.WEB_RELEASE.filename
     unreal_assistant.register_menu(archive, get_server)
 
 
@@ -78,10 +79,27 @@ def on_plugin_shutdown():
 Choose **Tools → DCC Buddy** or call `unreal_assistant.show(archive, server)`
 directly. Pass the live server object, not a URL, a gateway row or a shortened
 ID. Both `show(archive, server, release=None)` and
-`register_menu(archive, get_server, release=None)` default to the shared
-`bundle.PIN`. Only trusted host code should supply another reviewed
-`bundle.Release`. The loader checks the filename, SHA-256, archive limits,
-`host.js` and packaged CSS before mounting.
+`register_menu(archive, get_server, release=None)` select the exact reviewed
+ZIP by filename. An explicit SDK `Release` must match that filename and
+digest. Keep the archive named as published. A previous installation can
+pass its original 0.1.0 path directly. Nothing is downloaded or selected
+from another installation.
+
+## Reviewed web releases
+
+Both Unreal hosts read the same [release table](src/unreal_assistant/_web.py).
+The web version is independent of the plugin and Python distribution versions.
+
+| ZIP | SHA-256 |
+| --- | --- |
+| `dcc-assistant-web-0.1.1.zip` | `1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f` |
+| `dcc-assistant-web-0.1.0.zip` | `11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2` |
+
+The archive reader checks the size, digest, unique Windows-safe member names,
+required legal files, local module entry and stylesheets. The dock serves
+only `host.js` and `assets/` on the packaged origin. See the
+[native build and offline checks](legacy/ue418/README.md#stage-and-build)
+for the per-member report and the real ZIP / SDK test.
 
 Repeated registration updates the existing action. Opening the same release
 for the same active server reuses its dock. The bridge binds the current
@@ -114,3 +132,10 @@ The tests simulate the editor and shared transport, build a wheel in a
 temporary directory and install it without network access. Real Slate menu
 registration, rendering and service authorization require separate editor
 acceptance.
+
+To exercise a trusted SDK wheel without installing it, use
+`python -I -B -S tests/verify_web_release.py <archive> --sdk-wheel <wheel> --sdk-sha256 <digest>`.
+The test checks local asset resolution and exercises the real SDK bridge
+with simulated Unreal and HTTP boundaries. Run it once per ZIP. The 0.1.1
+case checks handoff negotiation, receipt, explicit reference and rejection
+of forged IDs. The 0.1.0 case checks ordinary sending with a legacy broker.
