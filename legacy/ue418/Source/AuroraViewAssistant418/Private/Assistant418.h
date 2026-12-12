@@ -151,8 +151,8 @@ public:
             }
             Config = std::string(R"({"content":{"kind":"fixed_assets","value":{"entry":")")
                 + Path.data() + R"(","resources":[)" + Resources
-                + R"(]}},"title":"Unreal AI Assistant","width":440,"height":600,"dev_tools":false,)"
-                  R"("call_timeout_ms":70000,"bindings":["assistant.identity","assistant.read","assistant.dispatch"],"events":[]})";
+                + R"(]}},"title":"DCC Buddy for Unreal","width":440,"height":600,"dev_tools":false,)"
+                  R"("call_timeout_ms":70000,"bindings":["assistant.identity","assistant.read","assistant.progress","assistant.dispatch","assistant.workspace","assistant.dictation"],"events":[]})";
         }
         else
         {
@@ -194,6 +194,7 @@ public:
         const std::string Params = IsCall ? Event.json : "";
         FreeEvent(&Event);
         if (!IsCall || (Name != "assistant.identity" && Name != "assistant.read"
+            && Name != "assistant.progress" && Name != "assistant.workspace" && Name != "assistant.dictation"
             && Name != "assistant.dispatch")) return false;
         std::string Value;
         const bool Ok = Handle(Name, Params, Value) && !Value.empty() && Value.size() <= 4 * 1024 * 1024;

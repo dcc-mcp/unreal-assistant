@@ -29,10 +29,10 @@ public:
     }
 
     bool Post(const FRegistration& Owner, const std::atomic<bool>& Cancelled,
-        std::string Request, const std::string& Grant, DWORD, DWORD Limit, FReply& Reply) const
+        std::string Request, const std::string& Grant, DWORD TimeoutMs, DWORD Limit, FReply& Reply) const
     {
         if (!Current(Owner) || Cancelled.load()) return false;
-        std::cout << '@' << Grant << '\t' << Request << std::endl;
+        std::cout << '@' << Grant << '\t' << TimeoutMs << '\t' << Request << std::endl;
         if (!(std::cin >> Reply.Status) || std::cin.get() != '\t'
             || !std::getline(std::cin, Reply.Body)) return false;
         return Reply.Body.size() <= Limit && (Reply.Status == 200 || Reply.Status == 409);

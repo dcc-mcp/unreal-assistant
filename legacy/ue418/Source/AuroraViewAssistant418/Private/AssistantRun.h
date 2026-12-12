@@ -150,10 +150,10 @@ public:
                 Reply = Text;
                 return Owner.Current() && !Owner.Cancelled.load();
             }
-            if (Name == "assistant.read")
+            if (Name == "assistant.read" || Name == "assistant.progress" || Name == "assistant.workspace")
             {
                 if (!Session) Session.reset(new FPanelSession());
-                Service.Ensure(Root, Bound);
+                if (Name == "assistant.read") Service.Ensure(Root, Bound);
             }
             return Session && Owner.Current() && !Owner.Cancelled.load()
                 && Session->Handle(Bound, Name, Params, Owner.Cancelled, Reply)

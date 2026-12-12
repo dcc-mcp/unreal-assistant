@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 ROOT = Path(__file__).resolve().parents[2]
 with patch.object(sys, "path", [str(ROOT / "src"), *sys.path]):
     import unreal_assistant as assistant
-    from unreal_assistant import _web
+    from unreal_assistant import _dock, _web
 
 
 class MenuEntry:
@@ -429,3 +429,68 @@ class EditorTests(unittest.TestCase):
                     worker.submit(action).result()
         self.menus.register.assert_not_called()
         self.library.open_packaged_dock.assert_not_called()
+
+    def test_slate_consistency_checks_are_first_immediate_then_at_most_5hz(self):
+        self.show()
+        tick = self.ue.register_slate_post_tick_callback.call_args.args[0]
+        # One second at each simulated frame rate. The first tick samples
+        # immediately and subsequent ticks should not poll the editor per frame.
+        with patch.object(_dock.time, "monotonic") as clock:
+            for start, hz in enumerate((60, 120, 240), 1):
+                with self.subTest(hz=hz):
+                    baseline = self.library.is_packaged_dock_open.call_count
+                    for index in range(hz):
+                        clock.return_value = start * 10 + index / hz
+                        tick(1.0 / hz)
+                        calls = self.library.is_packaged_dock_open.call_count - baseline
+                        if index / hz < 0.2:
+                            self.assertEqual(calls, 1)
+                    self.assertEqual(calls, 5)
+        self.bridges[0].transport.close.assert_not_called()
+
+    def test_slate_consistency_close_is_immediate_after_the_interval(self):
+        self.show()
+        tick = self.ue.register_slate_post_tick_callback.call_args.args[0]
+        bridge = self.bridges[0]
+        with patch.object(_dock.time, "monotonic", return_value=10.0):
+            tick(0.01)
+            closed = bridge.transport.close.call_count
+            self.server.is_running = False
+            tick(0.01)
+            self.assertEqual(bridge.transport.close.call_count, closed)
+        with patch.object(_dock.time, "monotonic", return_value=10.25):
+            tick(0.01)
+        self.assertEqual(bridge.transport.close.call_count, closed + 1)
+
+    def test_slate_replacement_never_closes_the_new_dock(self):
+        first = self.show()
+        first_tick = self.ue.register_slate_post_tick_callback.call_args.args[0]
+        self.server = SimpleNamespace(**vars(self.server))
+        second = self.show()
+        second_tick = self.ue.register_slate_post_tick_callback.call_args.args[0]
+        self.assertIsNot(first, second)
+        self.bridges[0].transport.close.assert_called_once()
+
+        with patch.object(_dock.time, "monotonic", return_value=20.0):
+            first_tick(0.01)
+            second_tick(0.01)
+        self.bridges[1].transport.close.assert_not_called()
+        self.assertIn("error", json.loads(first.handle_dock_call("assistant.ready", "{}")))
+        self.assertNotIn("error", json.loads(second.handle_dock_call("assistant.ready", "{}")))
+
+    def test_repeat_open_resets_the_consistency_clock_for_the_new_owner(self):
+        self.show()
+        first_tick = self.ue.register_slate_post_tick_callback.call_args.args[0]
+        with patch.object(_dock.time, "monotonic", return_value=50.0):
+            first_tick(0.01)
+        self.server = SimpleNamespace(**vars(self.server))
+        self.show()
+        second_tick = self.ue.register_slate_post_tick_callback.call_args.args[0]
+        self.library.is_packaged_dock_open.return_value = True
+        baseline = self.library.is_packaged_dock_open.call_count
+        with patch.object(_dock.time, "monotonic", return_value=50.01) as clock:
+            first_tick(0.01)
+            self.assertEqual(clock.call_count, 0)
+            second_tick(0.01)
+            self.assertEqual(clock.call_count, 1)
+        self.assertEqual(self.library.is_packaged_dock_open.call_count, baseline + 1)

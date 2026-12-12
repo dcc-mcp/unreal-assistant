@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import os
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -31,6 +33,15 @@ def fixture():
         "NOTICE": b"notice",
         "legal/THIRD-PARTY-NOTICES.txt": b"third parties",
     }
+
+
+def fixture_release(archive):
+    """A hashable pin with the same filename/sha256 contract as a WebRelease.
+
+    Callers that exercise the verifier's large-archive lookup need a hashable
+    pin; make_package stays mutable for tests that deliberately change a field.
+    """
+    return _web.WebRelease("0.1.0", installer.sha256(archive))
 
 
 def make_package(directory, files):
@@ -65,6 +76,32 @@ class LegacyAssistantTests(unittest.TestCase):
     def stage(self, release):
         _web._RELEASES[self.archive.name] = release
         installer.stage(self.archive, release, self.root, self.runtime, self.output)
+
+    def test_verifier_accepts_a_hashable_fixture_pin(self):
+        # verify_release looks its pin up in _LARGE, which requires a hashable
+        # release. The CLI's default unsigned path uses this exact contract.
+        release = fixture_release(self.archive)
+        self.assertEqual(release.filename, self.archive.name)
+        self.assertEqual(release.sha256, self.release.sha256)
+        with patch.dict(_web._RELEASES, {self.archive.name: release}):
+            digest, files, styles = _web.verify_release(self.archive, release)
+        self.assertEqual(digest, release.sha256)
+        self.assertEqual(len(files), len(fixture()))
+        self.assertEqual(styles, ["assets/index.css"])
+
+    def test_structure_inspection_rejects_a_release_argument(self):
+        # A read-only structure report must never claim to check a release; a
+        # --release on this path used to be silently ignored.
+        script = ROOT / "scripts" / "stage_ue418_assistant.py"
+        env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONUTF8="1")
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(script), str(self.archive), "--release", "0.1.5"],
+            capture_output=True, text=True, encoding="utf-8", env=env, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--release cannot be combined", result.stderr)
+        self.assertNotIn("structure_only", result.stdout)
+        self.assertFalse(self.output.exists())
 
     def test_inspection_is_read_only_and_never_grants_trust(self):
         report = installer.inspect_archive(self.archive)
@@ -136,6 +173,9 @@ class LegacyAssistantTests(unittest.TestCase):
         self.assertEqual((web / "index.html").read_bytes(), fixture()["index.html"])
         self.assertEqual((web / installer.BRIDGE).read_bytes(), (installer.TEMPLATE / installer.BRIDGE).read_bytes())
         manifest = (private / "AssistantFiles.inl").read_text()
+        config = (private / "Assistant418.h").read_text()
+        assert '"title":"DCC Buddy for Unreal"' in config
+        assert '"assistant.progress"' in config
         self.assertIn(installer.sha256(web / installer.BRIDGE), manifest)
         self.assertIn(installer.sha256(web / installer.PANEL), manifest)
 

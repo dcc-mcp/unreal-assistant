@@ -92,6 +92,10 @@ The web version is independent of the plugin and Python distribution versions.
 
 | ZIP | SHA-256 |
 | --- | --- |
+| `dcc-assistant-web-0.1.6.zip` | `95dbde75099682510d2cd11c6620d0e7527b91401cb42843efcd708fbd710f6a` |
+| `dcc-assistant-web-0.1.5.zip` | `359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b` |
+| `dcc-assistant-web-0.1.4.zip` | `8c592159d74a75b031f5ae426ba5d88dbab0b13b3945d411d580aaa486d3a937` |
+| `dcc-assistant-web-0.1.3.zip` | `0be873bd9c1d5becd4339439bac81d52848948811716697ebc82cb3dd665c58f` |
 | `dcc-assistant-web-0.1.1.zip` | `1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f` |
 | `dcc-assistant-web-0.1.0.zip` | `11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2` |
 
@@ -101,12 +105,39 @@ only `host.js` and `assets/` on the packaged origin. See the
 [native build and offline checks](legacy/ue418/README.md#stage-and-build)
 for the per-member report and the real ZIP / SDK test.
 
+### Shared conversation and local input
+
+Version 0.1.6 reads a small set of Desktop defaults on each full snapshot.
+The engine can supply its own theme. The panel uses the shared chat font,
+public activity display and preferred recognition language when supported.
+The Unreal 5 dock checks its idle lifetime at most five times per second.
+Interactive bridge calls still verify ownership on every operation.
+This check is independent of the native renderer's frame rate.
+
+The 0.1.5 archive adds a shared reading layout, optional native dictation and
+project selection. The editor starts with no project. In Code mode the
+system folder picker returns a display name and a session-bound ID. Only
+filtered entry names reach the model. A project is never handed to another
+editor. The microphone starts only after a user gesture. Finish places the
+transcription in the draft. Cancel discards it.
+
+For 0.1.3 and newer, stage a kit with the corresponding SDK source lock.
+The UE5 dock reads the installed release pin and verifies every file. Check
+the installed kit with `python -I -B tests/verify_motion_candidate.py <installed-current>`.
+The UE4.18 builder verifies the reviewed ZIP before compiling its own
+asset table. Use `--verify-release` on its own to inspect that table offline.
+
+The native session worker keeps progress, project and dictation calls out
+of Slate's paint path. It rechecks the registration and loopback descriptor.
+Only a read may reconnect. A lost write is never resubmitted automatically.
+Rebuild the native companion whenever the binding list changes.
+
 ### Local motion candidate
 
 The separate [host SDK](https://github.com/dcc-mcp/dcc-assistant-host)
 motion preview uses Desktop mode and ships no standalone service. Keep its
 SDK, dock and ZIP together. The candidate shares the 0.1.0 filename with
-the original release. It is **not** a third entry in the reviewed table.
+the original release. It uses a separate build lock.
 For this oversized ZIP the dock uses the active SDK's exact
 `bundle.PIN` object, even when called without a release argument by the
 kit launcher. A supplied copy of the pin is rejected. The SDK verifies the

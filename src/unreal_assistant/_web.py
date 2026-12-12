@@ -23,7 +23,25 @@ WEB_RELEASE = WebRelease(
     "0.1.1", "1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f"
 )
 _LEGACY = WebRelease("0.1.0", "11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2")
-_RELEASES = {release.filename: release for release in (WEB_RELEASE, _LEGACY)}
+STREAM = WebRelease(
+    "0.1.3", "0be873bd9c1d5becd4339439bac81d52848948811716697ebc82cb3dd665c58f"
+)
+WORKSPACE = WebRelease(
+    "0.1.4", "8c592159d74a75b031f5ae426ba5d88dbab0b13b3945d411d580aaa486d3a937"
+)
+UNIFIED = WebRelease(
+    "0.1.5", "359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b"
+)
+LINKED = WebRelease(
+    "0.1.6", "95dbde75099682510d2cd11c6620d0e7527b91401cb42843efcd708fbd710f6a"
+)
+_LARGE = {
+    LINKED: (19_658_046, 110, 20_731_011),
+    UNIFIED: (19_657_328, 110, 20_729_031),
+    STREAM: (19_050_347, 110, 20_075_293),
+    WORKSPACE: (19_053_200, 110, 20_084_752),
+}
+_RELEASES = {release.filename: release for release in (WEB_RELEASE, _LEGACY, *_LARGE)}
 MAX_ARCHIVE = 8 * 1024 * 1024
 _MAX_UNPACKED = 32 * 1024 * 1024
 _RESERVED = re.compile(r"(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\.|$)", re.I)
@@ -83,29 +101,32 @@ def _require_entry(files):
     return entry_styles(files)
 
 
-def _motion_pin(archive, expected):
-    """Only the active SDK can identify its private, oversized candidate."""
+def _installed_pin(archive, expected):
+    """Large runtime archives require the active SDK pin and its per-file inventory."""
     try:
         from dcc_assistant_host import bundle, motion_archive
     except ImportError as exc:
         raise ValueError("Assistant archive size is too large for this SDK") from exc
     pin = bundle.PIN
-    if (
-        type(pin) is not bundle.Release
-        or pin != motion_archive.MOTION
-        or (expected is not None and expected is not pin)
-        or archive.name != pin.filename
-        or archive.stat().st_size != motion_archive.SIZE
-    ):
+    if type(pin) is not bundle.Release or (expected is not None and expected is not pin):
         raise ValueError("Assistant archive size is too large or has the wrong SDK pin")
+    if pin == motion_archive.MOTION:
+        size = motion_archive.SIZE
+    elif pin in _LARGE:
+        size = _LARGE[pin][0]
+    else:
+        raise ValueError("Assistant archive size is too large for this SDK")
+    if archive.name != pin.filename or archive.stat().st_size != size:
+        raise ValueError("Unexpected Assistant archive name or size")
     return pin
 
 
 def dock_release(archive, expected=None):
-    """The SDK launcher opens its kit without supplying an explicit Release."""
+    """The SDK launcher may omit the release when opening its own kit."""
     archive = Path(archive)
-    if archive.name == _LEGACY.filename and archive.stat().st_size > MAX_ARCHIVE:
-        return _motion_pin(archive, expected)
+    web_release(archive)  # Reject unrecognized names before any filesystem access.
+    if archive.stat().st_size > MAX_ARCHIVE:
+        return _installed_pin(archive, expected)
     return web_release(archive, expected)
 
 
@@ -136,28 +157,46 @@ def _read_members(data):
     return files
 
 
-def read_archive(archive, release):
-    """Hash and decompress the same bytes. A missing pin is for inspection only."""
-    archive = Path(archive)
-    if release is not None and archive.name != release.filename:
-        raise ValueError("Unexpected Assistant release filename")
-    if archive.stat().st_size > MAX_ARCHIVE:
-        if release is None or archive.name != _LEGACY.filename:
-            raise ValueError("Assistant archive size is too large")
-        pin = _motion_pin(archive, release)
-        from dcc_assistant_host.motion_archive import read_pinned
-
-        # The SDK hashes and parses the same bounded bytes and checks every member.
-        files = read_pinned(archive, pin)
-        return pin.sha256, files, _require_entry(files)
-    if release is not None:
-        release = web_release(archive, release)
+def _read_reviewed(archive, release, limit):
     with archive.open("rb") as source:
-        data = source.read(MAX_ARCHIVE + 1)
-    if len(data) > MAX_ARCHIVE:
+        data = source.read(limit + 1)
+    if len(data) > limit:
         raise ValueError("Assistant archive size is too large")
     digest = hashlib.sha256(data).hexdigest()
     if release is not None and digest != release.sha256:
         raise ValueError("Assistant archive digest (SHA-256) mismatch")
     files = _read_members(data)
     return digest, files, _require_entry(files)
+
+
+def verify_release(archive, expected=None):
+    """Offline builder only. Authenticate a reviewed source ZIP before generating native pins."""
+    archive = Path(archive)
+    release = web_release(archive, expected)
+    if release not in _LARGE:
+        return _read_reviewed(archive, release, MAX_ARCHIVE)
+    size, count, expanded = _LARGE[release]
+    if archive.stat().st_size != size:
+        raise ValueError("Unexpected Assistant archive size")
+    digest, files, styles = _read_reviewed(archive, release, size)
+    if len(files) != count or sum(map(len, files.values())) != expanded:
+        raise ValueError("Unexpected Assistant archive inventory")
+    return digest, files, styles
+
+
+def read_archive(archive, release):
+    """Hash and decompress the same bytes. A missing pin is for inspection only."""
+    archive = Path(archive)
+    if release is not None and archive.name != release.filename:
+        raise ValueError("Unexpected Assistant release filename")
+    if archive.stat().st_size > MAX_ARCHIVE:
+        if release is None:
+            raise ValueError("Assistant archive size is too large")
+        pin = _installed_pin(archive, release)
+        from dcc_assistant_host.motion_archive import read_pinned
+
+        files = read_pinned(archive, pin)
+        return pin.sha256, files, _require_entry(files)
+    if release is not None:
+        release = web_release(archive, release)
+    return _read_reviewed(archive, release, MAX_ARCHIVE)

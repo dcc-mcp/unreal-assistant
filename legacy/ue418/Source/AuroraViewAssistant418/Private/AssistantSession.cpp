@@ -225,6 +225,31 @@ bool Uuid(const FString& Text)
         && Id.IsValid() && Same(Text, Id.ToString(EGuidFormats::DigitsWithHyphens).ToLower());
 }
 
+bool LowUuid(const FString& Text)
+{
+    if (!Uuid(Text)) return false;
+    for (TCHAR C : Text)
+        if (!((C >= '0' && C <= '9') || (C >= 'a' && C <= 'f') || C == '-')) return false;
+    return true;
+}
+
+bool InspectionValue(const FString& Text, bool Node)
+{
+    if (Text.IsEmpty() || Text.Len() > 512) return false;
+    FString Path = Node && Text[0] == '|' ? Text.RightChop(1) : Text;
+    if (Path.IsEmpty()) return false;
+    TArray<FString> Parts;
+    if (Node) Path.ParseIntoArray(Parts, TEXT("|"), false), Path = TEXT("");
+    const TArray<FString> Fields = Node ? Parts : TArray<FString>{Path};
+    for (const FString& Part : Fields)
+    {
+        if (Part.IsEmpty() || !FChar::IsAlpha(Part[0])) return false;
+        for (TCHAR C : Part)
+            if (!FChar::IsAlnum(C) && C != '_') return false;
+    }
+    return true;
+}
+
 bool Digest(const FString& Text)
 {
     if (Text.Len() != 64) return false;
@@ -437,6 +462,7 @@ struct FComposer
     int64 ImageBytes = 0;
     bool Available = false;
     bool HasSkill = false;
+    FString InspectionKind;
     FHandoffs Handoffs;
 
     bool Project(const FObject& Snapshot, const FObject& View, const FRegistration* HandoffOwner)
@@ -458,6 +484,13 @@ struct FComposer
             Public->SetStringField(TEXT("label"), String(Skill, TEXT("label")));
             const FString Detail = String(Skill, TEXT("detail"));
             if (!Detail.IsEmpty()) Public->SetStringField(TEXT("detail"), Detail);
+            InspectionKind = String(Skill, TEXT("inspection"));
+            if (!InspectionKind.IsEmpty())
+            {
+                if (!Same(InspectionKind, TEXT("structure")) && !Same(InspectionKind, TEXT("modelViews")))
+                    return false;
+                Public->SetStringField(TEXT("inspection"), InspectionKind);
+            }
             PublicSkills.Add(MakeShared<FJsonValueObject>(Public));
             HasSkill = true;
         }
@@ -472,19 +505,42 @@ struct FComposer
         return true;
     }
 
-    bool ValidContext(const FObject& Context, const FList& Sessions, const FString& Selected,
-        const FString& Text) const
+    bool ValidContext(const FObject& Context, const FList& Sessions,
+        const FString& Selected, const FString& Text, bool Coding, const FString& WorkspaceSelection) const
     {
         if (!Available || !Context.IsValid()) return false;
         const bool Share = Context->HasField(TEXT("handoffTargetId"));
         const bool Reference = Context->HasField(TEXT("handoffId"));
-        if ((Share && Reference) || Context->Values.Num() != (Share || Reference ? 4 : 3))
-            return false;
+        const bool Workspace = Context->HasField(TEXT("workspaceId"));
+        const bool Inspection = Context->HasField(TEXT("inspection"));
+        int32 Fields = Share || Reference ? 4 : 3;
+        if (Workspace) ++Fields;
+        if (Inspection) ++Fields;
+        if ((Share && Reference) || Context->Values.Num() != Fields) return false;
+        if (Workspace != Coding) return false;
+        if (Workspace && (Share || Reference || !LowUuid(String(Context, TEXT("workspaceId")))
+            || !Same(String(Context, TEXT("workspaceId")), WorkspaceSelection))) return false;
+        if (Inspection && (Share || Reference || InspectionKind.IsEmpty())) return false;
+        if (Inspection)
+        {
+            const auto Row = Child(Context, TEXT("inspection"));
+            if (!Row.IsValid() || Row->Values.Num() > 2) return false;
+            for (const auto& Pair : Row->Values)
+            {
+                const bool Node = Same(Pair.Key, TEXT("nodeName"));
+                if ((!Node && !Same(Pair.Key, TEXT("attribute")))
+                    || Pair.Value->Type != EJson::String
+                    || !InspectionValue(Pair.Value->AsString(), Node)) return false;
+            }
+            if (!InspectionKind.IsEmpty() && !Same(InspectionKind, TEXT("structure"))
+                && Row->HasField(TEXT("attribute"))) return false;
+        }
         const auto* Refs = Array(Context, TEXT("referenceSessionIds"));
         const auto* Skills = Array(Context, TEXT("skillIds"));
         const auto* Files = Array(Context, TEXT("attachments"));
         if (!Refs || Refs->Num() > 8 || !Skills || Skills->Num() > 1 || !Files || Files->Num() > 8)
             return false;
+        if (Inspection && Skills->Num() != 1) return false;
         if (Share)
             return !Refs->Num() && !Skills->Num() && !Files->Num()
                 && Fits(Text.TrimStartAndEnd(), MaxNoteBytes)
@@ -563,7 +619,49 @@ struct FRun
     FString Key;
     FString Text;
     int64 After = -1;
+    int64 Attempt = -1;
     bool CanCancel = false;
+};
+
+struct FWorkspace
+{
+    bool Supported = false;
+    FString Id;
+    FString Label;
+
+    bool Project(const FObject& Source, const FObject& View)
+    {
+        if (Source.IsValid())
+        {
+            const auto Flag = Field(Source, TEXT("supported"), EJson::Boolean);
+            const bool HasChoice = Source->HasField(TEXT("selected"));
+            if (!Flag.IsValid() || !Flag->AsBool() || Source->Values.Num() != (HasChoice ? 2 : 1)) return false;
+            Supported = true;
+            if (HasChoice)
+            {
+                const auto Selected = Child(Source, TEXT("selected"));
+                if (!Selected.IsValid() || Selected->Values.Num() != 2) return false;
+                Id = String(Selected, TEXT("id"));
+                Label = String(Selected, TEXT("label"));
+                if (!LowUuid(Id) || Label.IsEmpty() || Label.Len() > 96 || Label.StartsWith(TEXT("."))
+                    || !Same(Label, Label.TrimStartAndEnd()) || Label.Contains(TEXT(":"))) return false;
+                for (TCHAR C : Label)
+                    if (C == '/' || C == '\\' || C < 32 || C == 127) return false;
+            }
+        }
+        if (!Supported) return true;
+        auto Result = MakeShared<FJsonObject>();
+        Result->SetBoolField(TEXT("supported"), true);
+        if (!Id.IsEmpty())
+        {
+            auto Selected = MakeShared<FJsonObject>();
+            Selected->SetStringField(TEXT("id"), Id);
+            Selected->SetStringField(TEXT("label"), Label);
+            Result->SetObjectField(TEXT("selected"), Selected);
+        }
+        View->SetObjectField(TEXT("workspace"), Result);
+        return true;
+    }
 };
 
 bool ActiveStatus(const FString& Status)
@@ -585,11 +683,42 @@ bool Receipt(const FObject& Data, const FString& Selected, FString& Key, FString
         && Identifier(Key) && (ActiveStatus(Status) || TerminalStatus(Status));
 }
 
+struct FDictation
+{
+    bool Chinese = false;
+    bool English = false;
+
+    bool Accepts(const FString& Language) const
+    {
+        return (Chinese && Same(Language, TEXT("zh-CN"))) || (English && Same(Language, TEXT("en-US")));
+    }
+
+    bool Project(const FObject& Source, const FObject& View)
+    {
+        if (!Source.IsValid()) return true;
+        const auto Flag = Field(Source, TEXT("supported"), EJson::Boolean);
+        const auto* Languages = Array(Source, TEXT("languages"));
+        if (!Flag.IsValid() || !Flag->AsBool() || !Languages || Languages->Num() < 1
+            || Languages->Num() > 2 || Source->Values.Num() != 2) return false;
+        for (const auto& Language : *Languages)
+        {
+            if (Language->Type != EJson::String) return false;
+            if (Same(Language->AsString(), TEXT("zh-CN")) && !Chinese) Chinese = true;
+            else if (Same(Language->AsString(), TEXT("en-US")) && !English) English = true;
+            else return false;
+        }
+        View->SetObjectField(TEXT("dictation"), Source);
+        return true;
+    }
+};
+
 struct FSnapshot
 {
+    FDictation Voice;
     FList Sessions;
     FComposer Composer;
     FRun Run;
+    FWorkspace Workspace;
     FString LastUser;
     FString UserMessageId;
 
@@ -629,9 +758,42 @@ struct FSnapshot
         return true;
     }
 
+    // The editor consumes a small, optional presentation contract. No raw
+    // Desktop preference object or sensitive fields may cross into the page.
+    static void ProjectPreferences(const FObject& Source, const FObject& View)
+    {
+        int64 Version = 0;
+        if (!Source.IsValid() || !Integer(Source, TEXT("version"), Version) || Version != 1) return;
+        const FString Theme = String(Source, TEXT("theme"));
+        const FString Font = String(Source, TEXT("chatFont"));
+        const FString Display = String(Source, TEXT("reasoningDisplayMode"));
+        if (!Same(Theme, TEXT("dark")) && !Same(Theme, TEXT("light"))) return;
+        if (!Same(Font, TEXT("codex-sans")) && !Same(Font, TEXT("antigravity-sans"))
+            && !Same(Font, TEXT("crisp-medium"))) return;
+        if (!Same(Display, TEXT("hidden")) && !Same(Display, TEXT("minimal"))
+            && !Same(Display, TEXT("steps_only")) && !Same(Display, TEXT("expanded"))) return;
+        auto Result = MakeShared<FJsonObject>();
+        Result->SetNumberField(TEXT("version"), 1);
+        Result->SetStringField(TEXT("theme"), Theme);
+        Result->SetStringField(TEXT("chatFont"), Font);
+        Result->SetStringField(TEXT("reasoningDisplayMode"), Display);
+        if (Source->HasField(TEXT("dictationLocale")))
+        {
+            const FString Language = String(Source, TEXT("dictationLocale"));
+            if (!Same(Language, TEXT("zh-CN")) && !Same(Language, TEXT("en-US"))) return;
+            Result->SetStringField(TEXT("dictationLocale"), Language);
+        }
+        View->SetObjectField(TEXT("preferences"), Result);
+    }
+
     bool Project(const FObject& Data, const FString& Selected, const FSnapshot& Previous, const FObject& View)
     {
         const auto Agent = Child(Data, TEXT("agent"));
+        ProjectPreferences(Child(Data, TEXT("preferences")), View);
+        if (!Selected.IsEmpty() && !Voice.Project(Child(Data, TEXT("dictation")), View)) return false;
+        FWorkspace NextWorkspace;
+        if (!NextWorkspace.Project(Child(Data, TEXT("workspace")), View)) return false;
+        Workspace = NextWorkspace;
         const auto* Rows = Array(Data, TEXT("sessions"));
         const auto* Messages = Array(Data, TEXT("messages"));
         const auto* Runs = Array(Data, TEXT("runs"));
@@ -678,11 +840,18 @@ struct FSnapshot
         {
             FString Key, Status;
             if (!Receipt(ObjectOf(Runs->Last()), Selected, Key, Status)) return false;
+            Run = FRun();
             if (ActiveStatus(Status))
             {
                 if (Same(Previous.Run.Key, Key)) Run = Previous.Run;
                 Run.Key = Key;
                 Run.CanCancel = !Same(Status, TEXT("cancel_requested"));
+                const auto Last = ObjectOf(Runs->Last());
+                if (Last->HasField(TEXT("attempt")))
+                {
+                    if (!Integer(Last, TEXT("attempt"), Run.Attempt)
+                        || Run.Attempt < 0 || Run.Attempt > 9007199254740991LL) return false;
+                }
             }
             else if (Same(Status, TEXT("failed")))
             {
@@ -727,6 +896,7 @@ struct FSnapshot
         auto Pending = MakeShared<FJsonObject>();
         Pending->SetStringField(TEXT("key"), Run.Key);
         Pending->SetStringField(TEXT("text"), Run.Text);
+        if (Run.Attempt >= 0) Pending->SetNumberField(TEXT("attempt"), static_cast<double>(Run.Attempt));
         Pending->SetStringField(TEXT("input"), LastUser);
         if (!UserMessageId.IsEmpty()) Pending->SetStringField(TEXT("userMessageId"), UserMessageId);
         View->SetObjectField(TEXT("pending"), Pending);
@@ -748,6 +918,7 @@ struct FState
     FDateTime Expires{0};
     uint64 NextBootstrap = 0;
     FString Selected;
+    FString Recording;
     FSnapshot Snapshot;
     bool Ready = false;
     bool Retired = false;
@@ -758,6 +929,7 @@ struct FState
         HandoffV1 = false;
         Ready = false;
         Selected.Empty();
+        Recording.Empty();
         Snapshot = FSnapshot();
     }
 
@@ -774,6 +946,8 @@ struct FState
     {
         const bool Bootstrap = FCString::Strcmp(Operation, TEXT("bootstrap")) == 0;
         const bool Revoke = FCString::Strcmp(Operation, TEXT("revoke")) == 0;
+        const bool Picker = FCString::Strcmp(Operation, TEXT("chooseWorkspace")) == 0
+            || FCString::Strcmp(Operation, TEXT("clearWorkspace")) == 0;
         if (Call.Cancelled.load() || !Owner.Matches(Call.Bound) || !Endpoint.Current(Call.Bound)
             || Bootstrap != Grant.empty()) return {};
         if (!Bootstrap && !Revoke && FDateTime::UtcNow() >= Expires)
@@ -795,7 +969,7 @@ struct FState
 
         FLoopback::FReply Reply;
         if (!Endpoint.Post(Call.Bound, Call.Cancelled, std::move(Body), Grant,
-            Revoke ? 1500 : Bootstrap ? 60000 : 10000, Bootstrap || Revoke ? 4096 : MaxResponse, Reply))
+            Revoke ? 1500 : Bootstrap || Picker ? 60000 : 10000, Bootstrap || Revoke ? 4096 : MaxResponse, Reply))
         {
             if (!Bootstrap && (Reply.Status == 401 || Reply.Status == 403)) Forget();
             return {};
@@ -880,9 +1054,156 @@ struct FState
         return Grant.empty() && Endpoint.Current(Call.Bound) && Connect(Call) && ReadOnce(Call, Result);
     }
 
+    bool Progress(const FCall& Call, const FObject& Intent, std::string& Result)
+    {
+        if (!Ready || Grant.empty() || Selected.IsEmpty() || Snapshot.Run.Key.IsEmpty()) return false;
+        const FString Session = String(Intent, TEXT("sessionId"));
+        const FString Key = String(Intent, TEXT("runKey"));
+        const bool HasAttempt = Intent->HasField(TEXT("attempt"));
+        if (Intent->Values.Num() != (HasAttempt ? 3 : 2)
+            || !Same(Session, Selected) || !Same(Key, Snapshot.Run.Key)) return false;
+        int64 Attempt = -1;
+        if (HasAttempt && (!Integer(Intent, TEXT("attempt"), Attempt)
+            || Attempt < 0 || Attempt != Snapshot.Run.Attempt)) return false;
+        if (!Grant.empty() && FDateTime::UtcNow() >= Expires) Forget();
+        if (Grant.empty() || Call.Cancelled.load() || !Endpoint.Current(Call.Bound)) return false;
+
+        auto Page = MakeShared<FJsonObject>();
+        Page->SetStringField(TEXT("sessionId"), Selected);
+        Page->SetNumberField(TEXT("after"), static_cast<double>(Snapshot.Run.After));
+        const auto Events = Post(Call, TEXT("events"), Page);
+        if (!Events.IsValid() || !Same(String(Events, TEXT("sessionId")), Selected)) return false;
+        const auto* Rows = Array(Events, TEXT("events"));
+        int64 Cursor = -1;
+        if (!Rows || !Integer(Events, TEXT("after"), Cursor) || Cursor < Snapshot.Run.After) return false;
+
+        FString Text = Snapshot.Run.Text;
+        bool Changed = false;
+        bool Refresh = false;
+        bool Reordered = false;
+        for (const auto& Item : *Rows)
+        {
+            const auto Event = ObjectOf(Item);
+            int64 Seq = -1;
+            if (!Integer(Event, TEXT("seq"), Seq) || Seq < Snapshot.Run.After || Seq > Cursor)
+            {
+                Reordered = true;
+                break;
+            }
+            const auto Data = Child(Event, TEXT("data"));
+            const FString Type = String(Event, TEXT("type"));
+            const FString EventKey = String(Data, TEXT("runKey"));
+            if (Type.IsEmpty() || (Same(Type, TEXT("prompt.delta")) && EventKey.IsEmpty()))
+            {
+                Reordered = true;
+                break;
+            }
+            if (!Same(EventKey, Key)) continue;
+            if (Same(Type, TEXT("prompt.delta")))
+            {
+                const auto Delta = Field(Data, TEXT("delta"), EJson::String);
+                if (!Delta.IsValid())
+                {
+                    Reordered = true;
+                    break;
+                }
+                Text += Delta->AsString();
+                Changed = true;
+            }
+            else if (Same(Type, TEXT("prompt.completed")) || Same(Type, TEXT("prompt.cancelled"))
+                || Same(Type, TEXT("prompt.failed")))
+            {
+                // A terminal event is a request for one authoritative full read.
+                Refresh = true;
+            }
+            else if (Same(Type, TEXT("prompt.queued")) || Same(Type, TEXT("prompt.started")))
+                Refresh = true;
+        }
+        if (Reordered)
+        {
+            // Let one authoritative snapshot repair an out-of-order page.
+            // Keep the last good cursor so its next event page cannot skip a delta.
+            Refresh = true;
+            Changed = false;
+            Text = Snapshot.Run.Text;
+        }
+        else
+        {
+            Snapshot.Run.After = Cursor;
+        }
+        if (Text.Len() > 32768)
+        {
+            Text = Text.Right(32768);
+            if (Text[0] >= 0xdc00 && Text[0] <= 0xdfff) Text = Text.RightChop(1);
+        }
+        if (!Reordered) Snapshot.Run.Text = Text;
+
+        auto View = MakeShared<FJsonObject>();
+        View->SetStringField(TEXT("instanceId"), InstanceId(Owner));
+        View->SetStringField(TEXT("sessionId"), Selected);
+        View->SetStringField(TEXT("runKey"), Key);
+        if (HasAttempt) View->SetNumberField(TEXT("attempt"), static_cast<double>(Attempt));
+        if (Changed) View->SetStringField(TEXT("text"), Text);
+        if (Refresh) View->SetBoolField(TEXT("refresh"), true);
+        // An empty page must fall back to the full snapshot. Success with an
+        // empty result encodes the explicit null progress response.
+        if (!Encode(View, Result) || Result.size() > MaxResponse || Result.find(Grant) != std::string::npos)
+            return false;
+        return true;
+    }
+
+    bool Dictate(const FCall& Call, const FObject& Params, std::string& Result)
+    {
+        const FString Id = String(Params, TEXT("recordingId"));
+        const FString Action = String(Params, TEXT("action"));
+        const bool Starting = Same(Action, TEXT("start"));
+        const bool Cancelling = Same(Action, TEXT("cancel"));
+        if (!Ready || Grant.empty() || Selected.IsEmpty() || !Same(String(Params, TEXT("sessionId")), Selected)
+            || !Same(String(Params, TEXT("type")), TEXT("dictation")) || !LowUuid(Id)
+            || Id[14] != '4' || !FCString::Strchr(TEXT("89ab"), Id[19])
+            || Params->Values.Num() != (Starting ? 5 : 4)) return false;
+        if (Starting)
+        {
+            if (!Recording.IsEmpty() || !Snapshot.Run.Key.IsEmpty()
+                || !Snapshot.Voice.Accepts(String(Params, TEXT("language")))) return false;
+        }
+        else if (!Same(Recording, Id) || (!Cancelling && !Same(Action, TEXT("read"))
+            && !Same(Action, TEXT("finish")))) return false;
+
+        auto Payload = MakeShared<FJsonObject>();
+        Payload->SetStringField(TEXT("sessionId"), Selected);
+        Payload->SetStringField(TEXT("recordingId"), Id);
+        Payload->SetStringField(TEXT("action"), Action);
+        if (Starting) Payload->SetStringField(TEXT("language"), String(Params, TEXT("language")));
+        const auto Data = Post(Call, TEXT("dictation"), Payload);
+        if (!Data.IsValid()) { Recording.Empty(); return false; }
+        const FString State = String(Data, TEXT("state"));
+        const bool Error = Same(State, TEXT("error"));
+        const bool Terminal = Error || Same(State, TEXT("cancelled")) || Same(State, TEXT("ended"));
+        const auto Text = Field(Data, TEXT("text"), EJson::String);
+        const auto Partial = Field(Data, TEXT("partial"), EJson::String);
+        if (!Same(String(Data, TEXT("recordingId")), Id)
+            || (!Terminal && !Same(State, TEXT("listening")) && !Same(State, TEXT("starting"))
+                && !Same(State, TEXT("finishing")))
+            || (Cancelling && !Terminal)
+            || !Text.IsValid() || !Partial.IsValid() || Text->AsString().Len() > 8192
+            || Partial->AsString().Len() > 8192
+            || Data->Values.Num() != (Error ? 5 : 4)) return false;
+        if (Error)
+        {
+            const FString Code = String(Data, TEXT("error"));
+            if (Code.IsEmpty() || Code.Len() > 64) return false;
+            for (TCHAR C : Code)
+                if ((C < 'a' || C > 'z') && C != '_') return false;
+        }
+        if (Terminal) Recording.Empty();
+        else Recording = Id;
+        return Encode(Data, Result) && Result.size() <= MaxResponse && Result.find(Grant) == std::string::npos;
+    }
+
     bool Dispatch(const FCall& Call, const FObject& Intent)
     {
-        if (!Ready || Grant.empty()) return false;
+        if (!Ready || Grant.empty() || !Recording.IsEmpty()) return false;
         const FString Type = String(Intent, TEXT("type"));
         const FString Id = String(Intent, TEXT("sessionId"));
         const int32 Count = Intent->Values.Num();
@@ -898,6 +1219,17 @@ struct FState
             Payload->SetStringField(TEXT("runKey"), Snapshot.Run.Key);
         }
         else if (!Snapshot.Run.Key.IsEmpty()) return false;
+        else if (Same(Type, TEXT("chooseWorkspace")) || Same(Type, TEXT("clearWorkspace")))
+        {
+            const bool Clear = Same(Type, TEXT("clearWorkspace"));
+            if (Count != (Clear ? 3 : 2) || Selected.IsEmpty() || !Same(Id, Selected)
+                || !Snapshot.Workspace.Supported) return false;
+            if (Clear && (Snapshot.Workspace.Id.IsEmpty()
+                || !Same(String(Intent, TEXT("workspaceId")), Snapshot.Workspace.Id))) return false;
+            Operation = Clear ? TEXT("clearWorkspace") : TEXT("chooseWorkspace");
+            Payload->SetStringField(TEXT("sessionId"), Selected);
+            if (Clear) Payload->SetStringField(TEXT("workspaceId"), Snapshot.Workspace.Id);
+        }
         else if (Same(Type, TEXT("createSession")))
         {
             if (Count != 2 || Snapshot.Sessions.Num() >= MaxSessions
@@ -914,16 +1246,22 @@ struct FState
         else if (Same(Type, TEXT("send")))
         {
             const FString Text = String(Intent, TEXT("text"));
+            const bool Mode = Intent->HasField(TEXT("mode"));
             if (Selected.IsEmpty() || !Same(Id, Selected) || !Fits(Text, 16384)
                 || Text.TrimStartAndEnd().IsEmpty()) return false;
-            if (Count == 4)
+            if (Mode && (!Same(String(Intent, TEXT("mode")), TEXT("coding"))
+                || !Child(Intent, TEXT("context")).IsValid()
+                || !Child(Intent, TEXT("context"))->HasField(TEXT("workspaceId")))) return false;
+            if (Count == (Mode ? 5 : 4))
             {
                 const auto Context = Child(Intent, TEXT("context"));
-                if (!Snapshot.Composer.ValidContext(Context, Snapshot.Sessions, Selected, Text)) return false;
+                if (!Context.IsValid()) return false;
+                if (!Snapshot.Composer.ValidContext(Context, Snapshot.Sessions, Selected, Text, Mode,
+                    Snapshot.Workspace.Id)) return false;
                 Sharing = Context->HasField(TEXT("handoffTargetId"));
                 Payload->SetObjectField(TEXT("context"), Context);
             }
-            else if (Count != 3) return false;
+            else if (Count != 3 || Mode || Intent->HasField(TEXT("context"))) return false;
             Operation = TEXT("send");
             Payload->SetStringField(TEXT("sessionId"), Selected);
             Payload->SetStringField(TEXT("text"), Text);
@@ -946,6 +1284,12 @@ struct FState
             return Data->Values.Num() == 3 && Same(String(Data, TEXT("status")), TEXT("delivered"))
                 && Uuid(String(Data, TEXT("handoffId"))) && Digest(String(Data, TEXT("sha256")));
         const FString Returned = String(Data, TEXT("sessionId"));
+        if (Same(Type, TEXT("chooseWorkspace")) || Same(Type, TEXT("clearWorkspace")))
+        {
+            if (!Data.IsValid() || Data->Values.Num() != 0) return false;
+            Ready = false;
+            return true;
+        }
         if (Same(Type, TEXT("createSession")) || Same(Type, TEXT("openSession")))
         {
             if (!Identifier(Returned) || (Same(Type, TEXT("openSession")) && !Same(Returned, Id))) return false;
@@ -968,7 +1312,11 @@ struct FState
             return false;
         }
         const bool Reading = Method == "assistant.read";
-        if ((!Reading && Method != "assistant.dispatch") || ParamsJson.size() > MaxRequest) return false;
+        const bool Progressing = Method == "assistant.progress";
+        const bool Workspace = Method == "assistant.workspace";
+        const bool Voice = Method == "assistant.dictation";
+        if ((!Reading && !Progressing && !Workspace && !Voice && Method != "assistant.dispatch")
+            || ParamsJson.size() > MaxRequest) return false;
         const auto Params = Decode(ParamsJson);
         if (!Params.IsValid() || (Reading && Params->Values.Num())) return false;
         if (!Owner.Generation)
@@ -981,12 +1329,16 @@ struct FState
             Forget();
             return false;
         }
-        const bool Success = Reading ? Read(Call, Result) : Dispatch(Call, Params);
+        const FString Type = String(Params, TEXT("type"));
+        const bool Picker = Same(Type, TEXT("chooseWorkspace")) || Same(Type, TEXT("clearWorkspace"));
+        if (Picker != Workspace) return false;
+        const bool Success = Voice ? Dictate(Call, Params, Result) : Reading ? Read(Call, Result)
+            : Progressing ? Progress(Call, Params, Result) : Dispatch(Call, Params);
         if (Call.Cancelled.load() || !Owner.Matches(Call.Bound)) Retired = true;
         if (Retired) ClearView(); // keep only the original authority for Close
         if (!Grant.empty() && !Endpoint.Current(Call.Bound)) Forget();
         if (Retired || !Success || Grant.empty()) return false;
-        if (!Reading) Result = "null";
+        if (!Reading && !Progressing && !Voice) Result = "null";
         return true;
     }
 
