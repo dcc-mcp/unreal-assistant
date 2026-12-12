@@ -47,9 +47,7 @@ class _Entry(HTMLParser):
             self.styles.append(props.get("href"))
 
 
-def _read_archive(archive, release):
-    if release is not None and archive.name != release.filename:
-        raise ValueError("Unexpected Assistant release filename")
+def _small_archive(archive, release):
     with archive.open("rb") as source:
         data = source.read(MAX_ARCHIVE + 1)
     if len(data) > MAX_ARCHIVE:
@@ -74,6 +72,23 @@ def _read_archive(archive, release):
             seen.add(name.lower())
             files[name] = package.read(item)
 
+    return digest, files
+
+
+def _read_archive(archive, release):
+    if release is not None and archive.name != release.filename:
+        raise ValueError("Unexpected Assistant release filename")
+    if archive.stat().st_size > MAX_ARCHIVE:
+        if release is None:
+            raise ValueError("Assistant archive is too large for unpinned inspection")
+        try:
+            from dcc_assistant_host.motion_archive import read_pinned
+        except ImportError as exc:
+            raise ValueError("Assistant archive is too large for this SDK") from exc
+        files = read_pinned(archive, release)
+        digest = release.sha256
+    else:
+        digest, files = _small_archive(archive, release)
     if any(not files.get(name) for name in REQUIRED):
         raise ValueError("Incomplete Assistant release")
     entry = _Entry()
@@ -105,9 +120,9 @@ def _panel_files(files):
     html = (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>Unreal AI Assistant</title>' + styles +
+        '<title>DCC Buddy</title>' + styles +
         f'<script type="module" src="./{BRIDGE}"></script></head>'
-        '<body><main id="root">Unreal 助手 · 正在连接</main></body></html>'
+        '<body><main id="root">DCC Buddy · 正在连接</main></body></html>'
     )
     return {PANEL: html.encode("utf-8"), BRIDGE: (TEMPLATE / BRIDGE).read_bytes()}
 

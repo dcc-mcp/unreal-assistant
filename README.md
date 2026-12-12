@@ -79,9 +79,14 @@ Choose **Tools → DCC Buddy** or call `unreal_assistant.show(archive, server)`
 directly. Pass the live server object, not a URL, a gateway row or a shortened
 ID. Both `show(archive, server, release=None)` and
 `register_menu(archive, get_server, release=None)` default to the shared
-`bundle.PIN`. Only trusted host code should supply another reviewed
-`bundle.Release`. The loader checks the filename, SHA-256, archive limits,
-`host.js` and packaged CSS before mounting.
+`bundle.PIN`. A caller-supplied reviewed release keeps the 8 MiB budget.
+The larger DCC Buddy motion bundle requires the installed SDK's actual pin,
+its exact approved byte count and SHA-256, and the complete unpacked file map.
+An older SDK rejects it. Both routes check `host.js` and the packaged CSS.
+The shared SDK's `docs/motion-candidate.md` describes the isolated offline
+build. The SDK's candidate lock selects the local Web ZIP rebuilt from
+`6cda65821e51718340f15c61282113864c4d2141`. The legacy SDK pin remains
+available. A matching filename or an Actions build alone does not authorize a ZIP.
 
 Repeated registration updates the existing action. Opening the same release
 for the same active server reuses its dock. The bridge binds the current

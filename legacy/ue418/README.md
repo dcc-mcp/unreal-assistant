@@ -7,7 +7,8 @@ This companion is for the Windows 64-bit **Editor**. It opens an owned, resizabl
 - A 4.18 development editor, matching MSVC build tools and Windows SDK. The validation build targeted 4.18.3, build ID `3709383`. Build against the actual editor that will load the plugin.
 - A compatible [DCC-MCP Unreal](https://github.com/dcc-mcp/dcc-mcp-unreal/pull/310) editor plugin with `IDccMcpUnrealIdentity418.h`, plus a launcher with native skill discovery. The launcher must own the registered server directly or as its immediate child.
 - A matching AuroraView source checkout and Win64 Release build of `auroraview_ffi.dll` with the fixed asset capability. Install WebView2 separately. The staging probe verifies the feature before accepting the DLL.
-- [DCC Assistant Host](https://github.com/dcc-mcp/dcc-assistant-host) and Python 3.11+ on the **build** machine. Use the reviewed web archive `dcc-assistant-web-0.1.0.zip`, SHA-256 `11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2`.
+- [DCC Buddy host SDK](https://github.com/dcc-mcp/dcc-assistant-host) and Python 3.11+ on the **build** machine. The original reviewed `dcc-assistant-web-0.1.0.zip` has SHA-256 `11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2`.
+- For the separate local motion candidate, use the matching candidate SDK from the same verified kit. Only its active pin and exact per-file inventory permit the 19,032,927-byte bundle. Unpinned inspection stays limited to 8 MiB. The staging command still needs the native build inputs below. See the SDK's `docs/motion-candidate.md`.
 - A local Gateway and a configured model provider. Use the enabled Desktop broker or a trusted DCC Buddy service build. No engine binary, model or credential is part of this repository.
 
 ## Choose the native launcher

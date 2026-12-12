@@ -180,6 +180,12 @@ class LegacyAssistantTests(unittest.TestCase):
             archive.truncate(installer.MAX_ARCHIVE + 1)
         with self.assertRaisesRegex(ValueError, "too large"):
             self.stage(pin)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            installer.inspect_archive(self.archive)
+        pin.sha256 = installer.sha256(self.archive)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            self.stage(pin)
+        self.assertFalse(self.output.exists())
 
     def test_entry_cannot_redirect_local_modules_or_include_remote_scripts(self):
         for addition in (b'<base href="https://example.invalid/">',

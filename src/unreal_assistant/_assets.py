@@ -17,6 +17,24 @@ def verified_assets(archive, release):
     path = Path(archive)
     if release is None or path.name != release.filename:
         raise ValueError("A reviewed DCC Buddy web release is required")
+    if path.stat().st_size > _PACKAGE_LIMIT:
+        try:
+            from dcc_assistant_host.motion_archive import read_pinned
+        except ImportError as exc:
+            raise ValueError("Archive size exceeds this SDK's limit") from exc
+        members = read_pinned(path, release)
+        files = {name: data for name, data in members.items() if _ASSET.fullmatch(name)}
+    else:
+        files = _small_assets(path, release)
+    if "host.js" not in files:
+        raise ValueError("DCC Buddy archive has missing modules")
+    css = [name for name in files if name.startswith("assets/") and name.endswith(".css")]
+    if not css:
+        raise ValueError("DCC Buddy archive has no stylesheet")
+    return files, css
+
+
+def _small_assets(path, release):
     with path.open("rb") as source:
         data = source.read(_PACKAGE_LIMIT + 1)
     if len(data) > _PACKAGE_LIMIT or hashlib.sha256(data).hexdigest() != release.sha256:
@@ -28,12 +46,9 @@ def verified_assets(archive, release):
             raise ValueError("DCC Buddy archive exceeds asset limits")
         selected = [item for item in members if _ASSET.fullmatch(item.filename)]
         files = {item.filename: package.read(item) for item in selected}
-        if len(files) != len(selected) or "host.js" not in files:
-            raise ValueError("DCC Buddy archive has missing or duplicate modules")
-        css = [name for name in files if name.startswith("assets/") and name.endswith(".css")]
-        if not css:
-            raise ValueError("DCC Buddy archive has no stylesheet")
-        return files, css
+        if len(files) != len(selected):
+            raise ValueError("DCC Buddy archive has duplicate modules")
+        return files
 
 
 def dock_assets(unreal, files):
