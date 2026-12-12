@@ -14,6 +14,8 @@ namespace Panel { struct FState; }
 // before publishing a reply. Close is terminal, including after cancellation.
 // Handoff negotiation belongs to the grant. Only a complete, successful read
 // authorizes selectors for the next dispatch. The broker enforces their TTL.
+// A narrow progress call reads events after the last reconciled cursor and
+// returns only the visible, cumulative text for an already authorized run.
 class FPanelSession
 {
 public:

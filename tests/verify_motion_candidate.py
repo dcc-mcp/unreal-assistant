@@ -26,8 +26,9 @@ def verify(directory):
 
     entry = bundle.packaged_entry()
     archive = directory / "unreal" / bundle.PIN.filename
-    if _web.web_release(archive) is not _web._LEGACY:
-        raise ValueError("Motion cannot replace the published 0.1.0 pin")
+    published = _web.web_release(archive)
+    if published is not _web._LEGACY and published != bundle.PIN:
+        raise ValueError("SDK and Unreal releases differ")
     if _web.dock_release(archive) is not bundle.PIN:
         raise ValueError("The default dock did not resolve the candidate SDK pin")
     digest, files, css = installer.read_archive(archive, bundle.PIN)
@@ -51,7 +52,7 @@ def verify(directory):
             self.archive = archive
             # The legacy test fixture installs a synthetic ordinary release. Restore
             # the real table so the candidate cannot pass by replacing that release.
-            with patch.dict(_web._RELEASES, {archive.name: _web._LEGACY}):
+            with patch.dict(_web._RELEASES, {archive.name: published}):
                 installer.stage(archive, bundle.PIN, self.root, self.runtime, self.output)
             table = (self.output / installer.MODULE / "Private/AssistantFiles.inl").read_text()
             for name, data in files.items():

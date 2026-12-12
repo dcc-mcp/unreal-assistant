@@ -15,7 +15,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "src")]
 try:
     from native_inputs import sha256, validate_win64_dll
     from ue418_offline import build_module
-    from unreal_assistant._web import entry_styles, read_archive, web_release
+    from unreal_assistant._web import STREAM, UNIFIED, WORKSPACE, entry_styles, read_archive, verify_release, web_release
 finally:
     del sys.path[:2]
 
@@ -79,7 +79,8 @@ def stage(archive, release, auroraview_root, runtime, destination, adapter_root=
         raise ValueError("Use a new plugin directory")
     if runtime.name != DLL.name:
         raise ValueError("Expected the native auroraview_ffi.dll")
-    digest, files, _ = read_archive(archive, release)
+    reader = verify_release if any(release is pin for pin in (STREAM, WORKSPACE, UNIFIED)) else read_archive
+    digest, files, _ = reader(archive, release)
     if service_receipt is not None:
         receipt = json.loads(service_receipt.read_text(encoding="utf-8-sig"))
         if (not isinstance(receipt, dict) or receipt.get("web_sha256") != digest
@@ -171,6 +172,8 @@ def stage(archive, release, auroraview_root, runtime, destination, adapter_root=
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--release", choices=("0.1.0", "0.1.1", "0.1.3", "0.1.4", "0.1.5"),
+                        help="Require an exact reviewed release.")
     parser.add_argument("--auroraview-root", type=Path)
     parser.add_argument("--runtime", type=Path)
     parser.add_argument("--dcc-mcp-unreal-root", type=Path, help="Trusted checkout matching the installed adapter.")
@@ -185,11 +188,12 @@ if __name__ == "__main__":
                         help="Check the reviewed ZIP and report each member without staging.")
     parser.add_argument("--output", type=Path, help="Fresh plugin directory. Omit for read-only inspection.")
     args = parser.parse_args()
+    selected = web_release(f"dcc-assistant-web-{args.release}.zip") if args.release else None
+    if args.verify_release and args.output is not None:
+        parser.error("Use --verify-release separately from --output")
     if args.verify_release:
-        if args.output is not None:
-            parser.error("Use --verify-release separately from --output")
-        pin = web_release(args.archive)
-        digest, files, styles = read_archive(args.archive, pin)
+        pin = selected or web_release(args.archive)
+        digest, files, styles = verify_release(args.archive, pin)
         print(json.dumps({"version": pin.version, "sha256": digest, "styles": styles,
                           "members": {name: hashlib.sha256(data).hexdigest()
                                       for name, data in sorted(files.items())}}, indent=2))
@@ -198,7 +202,7 @@ if __name__ == "__main__":
     else:
         if not args.auroraview_root or not args.runtime:
             parser.error("Staging requires --auroraview-root and --runtime")
-        stage(args.archive, web_release(args.archive), args.auroraview_root, args.runtime,
+        stage(args.archive, selected or web_release(args.archive), args.auroraview_root, args.runtime,
               args.output, args.dcc_mcp_unreal_root, args.assistant_service,
               args.assistant_service_sha256, service_receipt=args.service_receipt,
               ubt_plugin_root=args.ubt_plugin_root,

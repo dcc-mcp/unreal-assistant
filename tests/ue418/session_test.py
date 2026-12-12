@@ -25,6 +25,13 @@ INSTANCE = "00ab00cd-0001-4234-8abc-0123456789ef"
 AGENT = "dcc-assistant"
 LEVEL = "unreal-level"
 READ = "assistant.read\t{}"
+PROGRESS = {"sessionId": "a", "runKey": "run-1"}
+
+
+def progress(**changes):
+    return "assistant.progress\t" + wire({**PROGRESS, **changes})
+
+
 CREATE = {"type": "createSession", "agentId": AGENT}
 OPEN = {"type": "openSession", "sessionId": "a"}
 SEND = {"type": "send", "sessionId": "a", "text": "检查 🌏\nlevel"}
@@ -108,6 +115,21 @@ def snapshot(selected=None, status=None):
         "after": 27, "runs": [receipt(status)] if status else [],
         "composer": {**COMPOSER, "private": "internal-only"}, "log": "internal-only",
     }
+
+
+def workspace_snapshot(selected=None, status=None, workspace=None, attempt=None):
+    value = snapshot(selected, status)
+    if workspace is not None:
+        value["workspace"] = workspace
+    if attempt is not None and value.get("runs"):
+        value["runs"][-1]["attempt"] = attempt
+    return value
+
+
+WORKSPACE = {"supported": True}
+WORKSPACE_SELECTED = {"supported": True,
+                      "selected": {"id": "3f8b4f02-5f1a-4b6e-9d2c-1a2b3c4d5e6f",
+                                   "label": "项目A"}}
 
 
 @dataclass
@@ -244,8 +266,10 @@ def exercise_pipes(exe, env, steps, calls):
     token = ""
     ids = set()
     for index, request in enumerate(requests):
-        grant, raw = request[1:].split(b"\t", 1)
+        grant, timeout, raw = request[1:].split(b"\t", 2)
         step = steps[index]
+        if step.operation in ("chooseWorkspace", "clearWorkspace"):
+            assert int(timeout) >= 60000, timeout
         if step.operation == "bootstrap":
             token = tokens[index]
             assert not grant
@@ -562,6 +586,7 @@ def handoff_cases(case, boot, initial, opened, selected, revoke):
     print("Standalone delivered receipts, no run polling, no replay and display-only receipt passed.")
 
 
+
 def run(exe, env, no_listen=False):
     def case(steps, calls):
         transport = exercise_pipes if no_listen else exercise
@@ -590,6 +615,11 @@ def run(exe, env, no_listen=False):
             {"seq": seq - 1, "type": "prompt.delta", "data": {"runKey": "other", "delta": "internal-only"}},
             {"seq": seq, "type": "prompt.delta", "data": {"runKey": "run-1", "delta": text}},
         ]}, {"sessionId": "a", "after": after})
+
+    def run_events(after, rows, cursor=None):
+        data = {"sessionId": "a", "after": after if cursor is None else cursor,
+                "events": rows}
+        return Step("events", data, {"sessionId": "a", "after": after})
 
     done = snapshot("a", "completed")
     done["messages"].append({"id": "msg2", "role": "assistant", "content": "你好 🌏"})
@@ -682,6 +712,61 @@ def run(exe, env, no_listen=False):
     assert all(row["pending"]["text"] == "one" for row in stream[3:6]) and stream[-1] is False
     print("Exact byte limits, credential filtering and event cursor isolation passed.")
 
+    def delta(seq, text, key="run-1", private=None):
+        data = {"runKey": key, "delta": text}
+        data.update(private or {})
+        return {"seq": seq, "type": "prompt.delta", "data": data}
+
+    terminal = {"seq": 3, "type": "prompt.completed",
+                "data": {"runKey": "run-1", "status": "completed"}}
+
+    def active_progress():
+        return [active("running"), run_events(-1, [])]
+
+    def progress_view(text=None, refresh=False):
+        view = {"instanceId": INSTANCE, "sessionId": "a", "runKey": "run-1"}
+        if text is not None:
+            view["text"] = text
+        if refresh:
+            view["refresh"] = True
+        return view
+
+    progressed = case([boot, initial, opened, *active_progress(),
+                       run_events(-1, [delta(1, "你", "other", {"args": "internal-only"}),
+                                       delta(2, "你 🌏", "run-1", {"thinking": "internal-only"})], 2),
+                       run_events(2, [delta(3, "，完成", "run-1")], 3),
+                       run_events(3, []),
+                       run_events(3, [terminal]),
+                       Step("getSnapshot", {**snapshot("a", "completed"), "messages": [
+                           *snapshot("a")["messages"],
+                           {"id": "msg2", "role": "assistant", "content": "你好 🌏"}]},
+                             {"sessionId": "a"}), revoke],
+                      [READ, dispatch(OPEN), READ, progress(), progress(), progress(), progress(),
+                       READ, "close"])
+    assert progressed[3] == progress_view("你 🌏")
+    assert progressed[4] == progress_view("你 🌏，完成")
+    assert progressed[5] == progress_view()
+    assert progressed[6] == progress_view(refresh=True)
+    assert progressed[7]["messages"][-1] == {"id": "msg2", "role": "assistant", "content": "你好 🌏"}
+
+    for bad in (progress(sessionId="b"), progress(runKey="run-2"), progress(extra=1),
+                progress(sessionId="A"), progress(runKey="RUN-1"),
+                "assistant.progress\t" + '{"type":"progress","sessionId":"a","runKey":"run-1","runKey":"run-1"}'):
+        assert case([boot, initial, opened, *active_progress(), selected, revoke],
+                    [*prefix, READ, bad, "close"])[-1] is False
+    assert case([boot, initial, opened, revoke],
+                [READ, dispatch(OPEN), progress(), "close"])[-1] is False
+    assert case([], [progress(), "close"]) == [False]
+    def progress_invalid(rows):
+        views = case([boot, initial, opened, *active_progress(), run_events(-1, rows, 2), revoke],
+                     [READ, dispatch(OPEN), READ, progress(), "close"])
+        assert views[-1] == progress_view(refresh=True), views
+
+    progress_invalid([delta(2, "no-key", "")])
+    assert case([boot, initial, opened, *active_progress(), revoke],
+                [READ, dispatch(OPEN), READ, progress(sessionId="b"), "close"])[-1] is False
+    print("Cumulative progress, terminal refresh, single-flight fallback and strict progress scope passed.")
+
     read_auth = case([boot, initial, opened, Step("getSnapshot", payload={"sessionId": "a"}, status=401),
                       boot, initial, revoke], [*prefix, "close"])
     assert read_auth[2]["sessionId"] is None and not read_auth[2]["canSend"]
@@ -722,6 +807,125 @@ def run(exe, env, no_listen=False):
         assert case([boot, response, revoke], [READ, "close"]) == [False]
     print("Invalid grants, wrong scopes, malformed, truncated and oversized responses rejected.")
     handoff_cases(case, boot, initial, opened, selected, revoke)
+    def workspace_case(steps, calls, send_step=None):
+        wire_steps = []
+        for step in steps:
+            if step.operation in ("chooseWorkspace", "clearWorkspace"):
+                payload = {"sessionId": "a"}
+                if step.operation == "clearWorkspace":
+                    payload["workspaceId"] = WORKSPACE_SELECTED["selected"]["id"]
+            elif send_step is not None and step is send_step:
+                payload = {"sessionId": "a", "text": SEND["text"], "context": workspace_context}
+            else:
+                wire_steps.append(step)
+                continue
+            wire_steps.append(Step(step.operation, step.data, payload))
+        return case(wire_steps, calls)
+
+    def row_workspace(rows):
+        return [row.get("workspace") if isinstance(row, dict) else None for row in rows]
+
+    ws_boot = Step("bootstrap")
+    ws_initial = Step("getSnapshot", workspace_snapshot())
+    ws_open = Step("open", workspace_snapshot("a", workspace=WORKSPACE_SELECTED), {"sessionId": "a"})
+    ws_read = Step("getSnapshot", workspace_snapshot("a", workspace=WORKSPACE_SELECTED), {"sessionId": "a"})
+    ws_revoke = Step("revoke", {"state": "revoked"})
+    ws_start = [ws_boot, ws_initial, ws_open, ws_read]
+    ws_prefix = [READ, dispatch(OPEN), READ]
+    rows = workspace_case([*ws_start, Step("chooseWorkspace", {}), ws_revoke],
+                          [*ws_prefix, "assistant.workspace\t" + wire({"type": "chooseWorkspace",
+                                                                          "sessionId": "a"}), "close"])
+    assert row_workspace(rows)[2:] == [WORKSPACE_SELECTED, None]
+    rows = workspace_case([*ws_start, Step("clearWorkspace", {},
+                                           {"sessionId": "a", "workspaceId": WORKSPACE_SELECTED["selected"]["id"]}),
+                           ws_revoke],
+                          [*ws_prefix, "assistant.workspace\t" + wire({"type": "clearWorkspace",
+                                                                          "sessionId": "a",
+                                                                          "workspaceId": WORKSPACE_SELECTED["selected"]["id"]}),
+                           "close"])
+    assert row_workspace(rows)[2].get("selected") == WORKSPACE_SELECTED["selected"]
+
+    workspace_context = {**EMPTY_CONTEXT, "workspaceId": WORKSPACE_SELECTED["selected"]["id"]}
+    ws_send_context = Step("send", receipt("queued"),
+                           {"sessionId": "a", "text": SEND["text"], "context": workspace_context,
+                            "mode": "coding"})
+    ws_send_call = dispatch({**SEND, "context": workspace_context, "mode": "coding"})
+    rows = workspace_case([*ws_start, ws_send_context, ws_revoke],
+                          [*ws_prefix, ws_send_call, "close"], send_step=ws_send_context)
+    assert rows[3] is None
+
+    bad_workspaces = [
+        {"supported": False},
+        {"supported": True, "selected": {"id": "ABC", "label": "x"}},
+        {"supported": True, "selected": {"id": WORKSPACE_SELECTED["selected"]["id"], "label": "../x"}},
+        {"supported": True, "selected": {"id": WORKSPACE_SELECTED["selected"]["id"], "label": "x/y"}},
+        {"supported": True, "selected": {"id": WORKSPACE_SELECTED["selected"]["id"], "label": "x" * 97}},
+    ]
+    for bad in bad_workspaces:
+        rows = workspace_case([ws_boot, Step("getSnapshot", workspace_snapshot(workspace=bad)), ws_revoke],
+                              [READ, "close"])
+        assert (rows[0] is False or rows[0].get("workspace") is None)
+
+    for context in ({**EMPTY_CONTEXT, "workspaceId": "BAD"},
+                    {**EMPTY_CONTEXT, "workspaceId": WORKSPACE_SELECTED["selected"]["id"],
+                     "handoffTargetId": TARGET},
+                    {**EMPTY_CONTEXT, "workspaceId": WORKSPACE_SELECTED["selected"]["id"],
+                     "inspection": {"nodeName": "Node", "attribute": "x"}},
+                    {**EMPTY_CONTEXT, "workspaceId": WORKSPACE_SELECTED["selected"]["id"],
+                     "inspection": {"nodeName": "../Node"}},
+                    {**EMPTY_CONTEXT, "workspaceId": WORKSPACE_SELECTED["selected"]["id"],
+                     "inspection": {"attribute": "x.y"}}):
+        rows = workspace_case([*ws_start, revoke],
+                              [*ws_prefix, dispatch({**SEND, "context": context, "mode": "coding"}), "close"])
+        assert rows[-1] is False
+
+    for illegal in [
+        "assistant.workspace\t" + wire({"type": "chooseWorkspace", "sessionId": "a", "workspaceId": "x"}),
+        "assistant.workspace\t" + wire({"type": "chooseWorkspace", "sessionId": "a", "path": "C:/"}),
+        dispatch({"type": "chooseWorkspace", "sessionId": "a"}),
+        dispatch({**SEND, "context": workspace_context}),
+    ]:
+        rows = case([*ws_start, ws_revoke], [*ws_prefix, illegal, "close"])
+        assert rows[-1] is False
+
+    # The very first choice has a capability, but no selected ID yet.
+    empty_selection = Step("getSnapshot", workspace_snapshot("a", workspace={"supported": True}),
+                           {"sessionId": "a"})
+    rows = workspace_case([ws_boot, ws_initial, ws_open, empty_selection, Step("chooseWorkspace", {}), ws_revoke],
+                          [*ws_prefix, "assistant.workspace\t" + wire({"type": "chooseWorkspace",
+                                                                      "sessionId": "a"}), "close"])
+    assert rows[2]["workspace"] == {"supported": True} and rows[-1] is None
+
+    rows = workspace_case([ws_boot, Step("getSnapshot", workspace_snapshot()), ws_revoke],
+                          [READ, "assistant.workspace\t" + wire({"type": "chooseWorkspace", "sessionId": "a"}), "close"])
+    assert rows[-1] is False
+    print("Workspace picker, strict context, attempt fields and inspection boundaries passed.")
+
+    # Typed, inert dictation exchange. The test never starts a recognizer.
+    voice = {"supported": True, "languages": ["zh-CN"]}
+    voice_snapshot = {**workspace_snapshot("a"), "dictation": voice}
+    voice_read = Step("getSnapshot", voice_snapshot, {"sessionId": "a"})
+    recording = "853dd317-5d9e-46a0-804c-8f2c5626f4ce"
+    def voice_operation(action, state, lang=None, text=""):
+        payload = {"action": action, "recordingId": recording, "sessionId": "a"}
+        if lang:
+            payload["language"] = lang
+        response = {"recordingId": recording, "state": state, "text": text, "partial": ""}
+        command = "assistant.dictation\t" + wire({"type": "dictation", **payload})
+        return Step("dictation", response, payload), command
+    voice_ops = [voice_operation("start", "starting", "zh-CN"), voice_operation("read", "listening"),
+                 voice_operation("finish", "finishing"), voice_operation("read", "ended", text="检查网格")]
+    steps = [ws_boot, ws_initial, ws_open, voice_read]
+    rows = case([*steps, *(op for op, _ in voice_ops), ws_revoke],
+                [*ws_prefix, *(cmd for _, cmd in voice_ops), "close"])
+    assert rows[2]["dictation"] == voice and rows[-1]["text"] == "检查网格"
+    for cmd in [voice_operation("start", "starting", "en-US")[1],
+                voice_operation("read", "listening")[1],
+                voice_ops[0][1].replace("assistant.dictation", "assistant.dispatch"),
+                voice_ops[0][1].replace(recording, "not-a-session")]:
+        assert case([*steps, ws_revoke], [*ws_prefix, cmd, "close"])[-1] is False
+    print("Scoped local dictation, language, method and session checks passed.")
+
 
 
 def main():

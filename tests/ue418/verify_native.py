@@ -8,12 +8,13 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from loopback_test import verify_loopback
-
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
-from ue418_assistant_test import _web, fixture, installer, make_package
-sys.path.pop(0)
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+try:
+    from loopback_test import verify_loopback
+    from ue418_assistant_test import _web, fixture, installer, make_package
+finally:
+    del sys.path[:2]
 
 
 def compile_module(root, private, compiler):
@@ -59,7 +60,7 @@ def verify(auroraview_root, engine_root, adapter_root=None, archive=None, no_lis
         output.parent.mkdir()
         with patch.dict(_web._RELEASES, {archive.name: release}):
             installer.stage(archive, release, auroraview_root, runtime, output, adapter_root)
-            _, files, _ = _web.read_archive(archive, release)
+            _, files, _ = _web.verify_release(archive, release)
         private = output / installer.MODULE / "Private"
         if engine_root:
             compile_module(engine_root, private, compiler)
@@ -78,7 +79,9 @@ def verify(auroraview_root, engine_root, adapter_root=None, archive=None, no_lis
             assert fixed["content"]["value"]["entry"] == (output / installer.WEB / installer.PANEL).as_posix()
             resources = {"host.js", installer.BRIDGE, *(n for n in files if n.startswith("assets/"))}
             assert sorted(fixed["content"]["value"]["resources"]) == sorted(resources)
-            assert fixed["bindings"] == ["assistant.identity", "assistant.read", "assistant.dispatch"]
+            assert fixed["bindings"] == ["assistant.identity", "assistant.read", "assistant.progress", "assistant.dispatch",
+                                         "assistant.workspace", "assistant.dictation"]
+            assert fixed["title"] == "DCC Buddy for Unreal"
             assert not fixed["dev_tools"] and not fixed["events"]
         if configs != [offline] * 5:
             raise AssertionError("Expected five strictly offline packaged client opens")

@@ -49,7 +49,7 @@ int wmain(int argc, wchar_t** argv)
     SetEnvironmentVariableW(L"AV_TEST_EVENT", L"identity");
     auto Authorize = [](const std::string& Name, const std::string& Params, std::string& Result)
     {
-        assert(Name == "assistant.identity" && Params == "{}");
+        assert((Name == "assistant.identity" || Name == "assistant.progress") && Params == "{}");
         Result = "\"valid\"";
         return true;
     };

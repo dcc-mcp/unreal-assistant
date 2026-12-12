@@ -18,6 +18,9 @@ class WebReleaseTests(unittest.TestCase):
         for version, expected in (
             ("0.1.0", "11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2"),
             ("0.1.1", "1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f"),
+            ("0.1.3", "0be873bd9c1d5becd4339439bac81d52848948811716697ebc82cb3dd665c58f"),
+            ("0.1.5", "359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b"),
+            ("0.1.4", "8c592159d74a75b031f5ae426ba5d88dbab0b13b3945d411d580aaa486d3a937"),
         ):
             name = f"dcc-assistant-web-{version}.zip"
             release = web_release(Path("installed/unreal") / name)
@@ -25,7 +28,8 @@ class WebReleaseTests(unittest.TestCase):
             self.assertEqual(web_release(name, release), release)
 
     def test_wrong_filename_version_and_supplied_digest_are_rejected(self):
-        for name in ("dcc-assistant-web-0.1.2.zip", "dcc-assistant-web-0.1.1.ZIP", "host.js"):
+        for name in ("dcc-assistant-web-0.1.2.zip", "dcc-assistant-web-0.1.6.zip",
+                     "dcc-assistant-web-0.1.1.ZIP", "host.js"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 web_release(name)
         with self.assertRaises(ValueError):
@@ -39,6 +43,46 @@ class WebReleaseTests(unittest.TestCase):
                     _assets.verified_assets(path, forged)
                 with self.assertRaisesRegex(ValueError, "SHA-256"):
                     _assets.verified_assets(path, web_release(path))
+
+    def test_large_archives_require_the_installed_sdk_pin(self):
+        import types
+        from unittest.mock import Mock
+
+        for release in (_web.STREAM, _web.WORKSPACE, _web.UNIFIED):
+            with self.subTest(version=release.version):
+                pin = release._replace()
+                sdk = types.ModuleType("dcc_assistant_host")
+                bundle = types.ModuleType("dcc_assistant_host.bundle")
+                motion = types.ModuleType("dcc_assistant_host.motion_archive")
+                bundle.Release = _web.WebRelease
+                bundle.PIN = _web.WEB_RELEASE
+                motion.MOTION = _web._LEGACY
+                motion.STREAM, motion.WORKSPACE = _web.STREAM, _web.WORKSPACE
+                sdk.bundle, sdk.motion_archive = bundle, motion
+                files = {name: b"content" for name in _web._REQUIRED}
+                files["index.html"] = (
+                    b'<script type="module" src="./assets/a.js"></script>'
+                    b'<link rel="stylesheet" href="./assets/a.css">'
+                )
+                files.update({"assets/a.js": b"module", "assets/a.css": b"style"})
+                motion.read_pinned = Mock(return_value=files)
+                size = _web._LARGE[release][0]
+                path = Path(release.filename)
+                modules = {m.__name__: m for m in (sdk, bundle, motion)}
+                with patch.dict(sys.modules, modules), patch.object(
+                    Path, "stat", return_value=types.SimpleNamespace(st_size=size)
+                ):
+                    with self.assertRaises(ValueError):
+                        _web.dock_release(path)
+                    bundle.PIN = pin
+                    self.assertIs(_web.dock_release(path), pin)
+                    for untrusted in (release, pin._replace(), None):
+                        with self.assertRaises(ValueError):
+                            _web.read_archive(path, untrusted)
+                    self.assertEqual(_web.read_archive(path, pin)[0], pin.sha256)
+                    motion.read_pinned.assert_called_once_with(path, pin)
+                    with self.assertRaises(ValueError):
+                        _web.dock_release(path, _web.WEB_RELEASE)
 
     def test_styles_follow_the_local_entry_in_order(self):
         files = {

@@ -136,6 +136,9 @@ class LegacyAssistantTests(unittest.TestCase):
         self.assertEqual((web / "index.html").read_bytes(), fixture()["index.html"])
         self.assertEqual((web / installer.BRIDGE).read_bytes(), (installer.TEMPLATE / installer.BRIDGE).read_bytes())
         manifest = (private / "AssistantFiles.inl").read_text()
+        config = (private / "Assistant418.h").read_text()
+        assert '"title":"DCC Buddy for Unreal"' in config
+        assert '"assistant.progress"' in config
         self.assertIn(installer.sha256(web / installer.BRIDGE), manifest)
         self.assertIn(installer.sha256(web / installer.PANEL), manifest)
 
