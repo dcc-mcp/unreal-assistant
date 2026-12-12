@@ -200,6 +200,9 @@ if __name__ == "__main__":
                           "members": {name: hashlib.sha256(data).hexdigest()
                                       for name, data in sorted(files.items())}}, indent=2))
     elif args.output is None:
+        if args.release is not None:
+            parser.error("--release cannot be combined with read-only structure inspection; "
+                         "use --verify-release to check a reviewed release")
         print(json.dumps(inspect_archive(args.archive), indent=2))
     else:
         if not args.auroraview_root or not args.runtime:

@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 try:
     from loopback_test import verify_loopback
-    from ue418_assistant_test import _web, fixture, installer, make_package
+    from ue418_assistant_test import _web, fixture, fixture_release, installer, make_package
 finally:
     del sys.path[:2]
 
@@ -53,7 +53,8 @@ def verify(auroraview_root, engine_root, adapter_root=None, archive=None, no_lis
                         str(HERE / "mock_ffi.cpp"), "/Fe:" + str(runtime)],
                        cwd=temp, check=True, timeout=30)
         if archive is None:
-            archive, release = make_package(temp, fixture())
+            archive, _ = make_package(temp, fixture())
+            release = fixture_release(archive)
         else:
             release = _web.web_release(archive)
         output = temp / "plugin with spaces" / installer.PLUGIN
