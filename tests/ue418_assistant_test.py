@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import stage_ue418_assistant as installer
 from native_inputs import BuildError
+from unreal_assistant import _web
 sys.path.pop(0)
 
 
@@ -45,6 +46,7 @@ class LegacyAssistantTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.enterContext(patch.dict(_web._RELEASES))
         self.output = self.root / installer.PLUGIN
         self.runtime = self.root / installer.DLL.name
         # Non-executable structural fixture, never loaded.
@@ -58,8 +60,10 @@ class LegacyAssistantTests(unittest.TestCase):
         header.write_text("// fixture")
         (self.root / "LICENSE").write_text("fixture")
         self.archive, self.release = make_package(self.root, fixture())
+        _web._RELEASES[self.archive.name] = self.release
 
     def stage(self, release):
+        _web._RELEASES[self.archive.name] = release
         installer.stage(self.archive, release, self.root, self.runtime, self.output)
 
     def test_inspection_is_read_only_and_never_grants_trust(self):
@@ -140,6 +144,35 @@ class LegacyAssistantTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Reserved"):
                 installer._panel_files({**fixture(), name: b"additional"})
 
+    def test_service_is_pinned_outside_the_web_root_and_checked_before_compiling(self):
+        public = self.root / "unreal/plugin/Source/DccMcpUnreal/Public"
+        public.mkdir(parents=True)
+        (public / "IDccMcpUnrealIdentity418.h").write_text("// owner")
+        (self.root / "NOTICE").write_text("notice")
+        service = self.root / "dcc-buddy-service.exe"
+        service.write_bytes(b"non-executable packaging fixture")
+        receipt = self.root / "build-receipt.json"
+        pair = {"web_sha256": self.release.sha256, "service_sha256": installer.sha256(service)}
+        args = (self.archive, self.release, self.root, self.runtime, self.output, self.root, service)
+        with patch.object(installer, "_verify_fixed_runtime"), patch.object(installer, "build_module") as build:
+            with self.assertRaisesRegex(ValueError, "service SHA-256"):
+                installer.stage(*args, "0" * 64, ubt_plugin_root=self.root, engine_root=self.root)
+            build.assert_not_called()
+            self.assertFalse(self.output.exists())
+            receipt.write_text(json.dumps({**pair, "web_sha256": "1" * 64}))
+            with self.assertRaisesRegex(ValueError, "build receipt"):
+                installer.stage(*args, service_receipt=receipt)
+            receipt.write_text(json.dumps(pair))
+            with self.assertRaisesRegex(ValueError, "build receipt"):
+                installer.stage(*args, "0" * 64, service_receipt=receipt)
+            installer.stage(*args, service_receipt=receipt)
+        self.assertFalse((self.output / installer.WEB / service.name).exists())
+        copy = self.output / installer.DLL.parent / service.name
+        self.assertEqual(copy.read_bytes(), service.read_bytes())
+        private = self.output / installer.MODULE / "Private"
+        self.assertIn(installer.sha256(service), (private / "AssistantFiles.inl").read_text())
+        self.assertIn("AV418_PACKAGED_SERVICE 1", (private / "AssistantOwner.inl").read_text())
+
     def test_rejects_bad_windows_members_even_with_matching_digest(self):
         link = zipfile.ZipInfo("assets/link.js")
         link.external_attr = (stat.S_IFLNK | 0o777) << 16
@@ -177,7 +210,7 @@ class LegacyAssistantTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "resource limits"):
             self.stage(pin)
         with self.archive.open("wb") as archive:
-            archive.truncate(installer.MAX_ARCHIVE + 1)
+            archive.truncate(_web.MAX_ARCHIVE + 1)
         with self.assertRaisesRegex(ValueError, "too large"):
             self.stage(pin)
 

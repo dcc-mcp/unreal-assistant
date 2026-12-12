@@ -1,39 +1,16 @@
 """Validate the reviewed release in memory and prepare AuroraView dock assets."""
 
-import hashlib
-import io
 import json
-import re
-import zipfile
-from pathlib import Path
 
-_ASSET = re.compile(
-    r"(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:js|mjs|css|png|jpg|jpeg|svg|webp|woff2)"
-)
-_PACKAGE_LIMIT = 8 * 1024 * 1024
+from ._web import read_archive
 
 
 def verified_assets(archive, release):
-    path = Path(archive)
-    if release is None or path.name != release.filename:
+    if release is None:
         raise ValueError("A reviewed DCC Buddy web release is required")
-    with path.open("rb") as source:
-        data = source.read(_PACKAGE_LIMIT + 1)
-    if len(data) > _PACKAGE_LIMIT or hashlib.sha256(data).hexdigest() != release.sha256:
-        raise ValueError("DCC Buddy archive digest or size does not match")
-
-    with zipfile.ZipFile(io.BytesIO(data)) as package:
-        members = package.infolist()
-        if len(members) > 512 or sum(item.file_size for item in members) > 32 * 1024 * 1024:
-            raise ValueError("DCC Buddy archive exceeds asset limits")
-        selected = [item for item in members if _ASSET.fullmatch(item.filename)]
-        files = {item.filename: package.read(item) for item in selected}
-        if len(files) != len(selected) or "host.js" not in files:
-            raise ValueError("DCC Buddy archive has missing or duplicate modules")
-        css = [name for name in files if name.startswith("assets/") and name.endswith(".css")]
-        if not css:
-            raise ValueError("DCC Buddy archive has no stylesheet")
-        return files, css
+    _, files, styles = read_archive(archive, release)
+    assets = {k: v for k, v in files.items() if k == "host.js" or k.startswith("assets/")}
+    return assets, styles
 
 
 def dock_assets(unreal, files):
