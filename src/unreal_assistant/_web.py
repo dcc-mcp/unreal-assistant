@@ -1,0 +1,163 @@
+"""One reviewed ZIP contract for the UE 4.18 builder and UE 5 packaged dock."""
+
+import hashlib
+import io
+import re
+import stat
+import zipfile
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import NamedTuple
+
+
+class WebRelease(NamedTuple):
+    version: str
+    sha256: str
+
+    @property
+    def filename(self):
+        return f"dcc-assistant-web-{self.version}.zip"
+
+
+WEB_RELEASE = WebRelease(
+    "0.1.1", "1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f"
+)
+_LEGACY = WebRelease("0.1.0", "11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2")
+_RELEASES = {release.filename: release for release in (WEB_RELEASE, _LEGACY)}
+MAX_ARCHIVE = 8 * 1024 * 1024
+_MAX_UNPACKED = 32 * 1024 * 1024
+_RESERVED = re.compile(r"(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\.|$)", re.I)
+_REQUIRED = {"index.html", "host.js", "LICENSE", "NOTICE", "legal/THIRD-PARTY-NOTICES.txt"}
+
+
+def web_release(archive, expected=None):
+    """Select a pin by exact filename. A caller can constrain it, never replace it."""
+    name = Path(archive).name
+    release = _RELEASES.get(name)
+    if release is None or (expected is not None and name != expected.filename):
+        raise ValueError("Unexpected Assistant release filename")
+    if expected is not None and release.sha256 != expected.sha256:
+        raise ValueError("Assistant release SHA-256 mismatch")
+    return release
+
+
+class _Entry(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.modules = []
+        self.styles = []
+        self.references = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "base":
+            raise ValueError("Assistant entry cannot redirect its asset base")
+        self.references.extend(value for name, value in attrs if name in ("src", "href"))
+        props = dict(attrs)
+        if tag == "script" and props.get("type") == "module":
+            self.modules.append(props.get("src"))
+        if tag == "link" and props.get("rel") == "stylesheet":
+            self.styles.append(props.get("href"))
+
+
+def entry_styles(files):
+    """Return local stylesheet paths in the order declared by the reviewed entry."""
+    entry = _Entry()
+    entry.feed(files["index.html"].decode("utf-8"))
+    entry.close()
+    if (
+        not entry.modules
+        or not entry.styles
+        or any(not ref or not ref.startswith("./assets/") for ref in entry.modules + entry.styles)
+        or any(
+            not ref or not ref.startswith("./") or not files.get(ref[2:])
+            for ref in entry.references
+        )
+    ):
+        raise ValueError("Missing or nonlocal Assistant entry assets or stylesheet")
+    return [ref[2:] for ref in entry.styles]
+
+
+def _require_entry(files):
+    if any(not files.get(name) for name in _REQUIRED):
+        raise ValueError("Incomplete Assistant release")
+    return entry_styles(files)
+
+
+def _motion_pin(archive, expected):
+    """Only the active SDK can identify its private, oversized candidate."""
+    try:
+        from dcc_assistant_host import bundle, motion_archive
+    except ImportError as exc:
+        raise ValueError("Assistant archive size is too large for this SDK") from exc
+    pin = bundle.PIN
+    if (
+        type(pin) is not bundle.Release
+        or pin != motion_archive.MOTION
+        or (expected is not None and expected is not pin)
+        or archive.name != pin.filename
+        or archive.stat().st_size != motion_archive.SIZE
+    ):
+        raise ValueError("Assistant archive size is too large or has the wrong SDK pin")
+    return pin
+
+
+def dock_release(archive, expected=None):
+    """The SDK launcher opens its kit without supplying an explicit Release."""
+    archive = Path(archive)
+    if archive.name == _LEGACY.filename and archive.stat().st_size > MAX_ARCHIVE:
+        return _motion_pin(archive, expected)
+    return web_release(archive, expected)
+
+
+def _read_members(data):
+    files = {}
+    seen = set()
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        entries = package.infolist()
+        if len(entries) > 512 or sum(item.file_size for item in entries) > _MAX_UNPACKED:
+            raise ValueError("Assistant archive exceeds resource limits")
+        for item in entries:
+            name = item.filename
+            if (
+                name != item.orig_filename
+                or len(name) > 240
+                or name.lower() in seen
+                or stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG)
+                or any(
+                    not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", part)
+                    or part.endswith(".")
+                    or _RESERVED.match(part)
+                    for part in name.split("/")
+                )
+            ):
+                raise ValueError("Invalid or duplicate Windows asset name")
+            seen.add(name.lower())
+            files[name] = package.read(item)
+    return files
+
+
+def read_archive(archive, release):
+    """Hash and decompress the same bytes. A missing pin is for inspection only."""
+    archive = Path(archive)
+    if release is not None and archive.name != release.filename:
+        raise ValueError("Unexpected Assistant release filename")
+    if archive.stat().st_size > MAX_ARCHIVE:
+        if release is None or archive.name != _LEGACY.filename:
+            raise ValueError("Assistant archive size is too large")
+        pin = _motion_pin(archive, release)
+        from dcc_assistant_host.motion_archive import read_pinned
+
+        # The SDK hashes and parses the same bounded bytes and checks every member.
+        files = read_pinned(archive, pin)
+        return pin.sha256, files, _require_entry(files)
+    if release is not None:
+        release = web_release(archive, release)
+    with archive.open("rb") as source:
+        data = source.read(MAX_ARCHIVE + 1)
+    if len(data) > MAX_ARCHIVE:
+        raise ValueError("Assistant archive size is too large")
+    digest = hashlib.sha256(data).hexdigest()
+    if release is not None and digest != release.sha256:
+        raise ValueError("Assistant archive digest (SHA-256) mismatch")
+    files = _read_members(data)
+    return digest, files, _require_entry(files)

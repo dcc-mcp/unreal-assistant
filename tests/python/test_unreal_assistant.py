@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 ROOT = Path(__file__).resolve().parents[2]
 with patch.object(sys, "path", [str(ROOT / "src"), *sys.path]):
     import unreal_assistant as assistant
+    from unreal_assistant import _web
 
 
 class MenuEntry:
@@ -91,8 +92,18 @@ class EditorTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.archive = Path(directory.name) / "dcc-assistant-web-0.1.0.zip"
+        self.enterContext(patch.dict(_web._RELEASES))
         self.release = self.pack(
-            {"host.js": b"host", "assets/main.css": b"css", "../extra.js": b"", "index.html": b""}
+            {
+                "host.js": b"host",
+                "assets/main.css": b"css",
+                "assets/index.js": b"index",
+                "index.html": b'<script type="module" src="./assets/index.js"></script>'
+                b'<link rel="stylesheet" href="./assets/main.css">',
+                "LICENSE": b"license",
+                "NOTICE": b"notice",
+                "legal/THIRD-PARTY-NOTICES.txt": b"third parties",
+            }
         )
         self.server = SimpleNamespace(is_running=True, instance_id=str(uuid4()))
         self.ue = fake_unreal()
@@ -125,9 +136,11 @@ class EditorTests(unittest.TestCase):
         with zipfile.ZipFile(self.archive, "w") as archive:
             for name, content in files.items():
                 archive.writestr(name, content)
-        return SimpleNamespace(
+        release = SimpleNamespace(
             filename=self.archive.name, sha256=hashlib.sha256(self.archive.read_bytes()).hexdigest()
         )
+        _web._RELEASES[self.archive.name] = release
+        return release
 
     def show(self):
         assistant.show(self.archive, self.server)
@@ -145,7 +158,7 @@ class EditorTests(unittest.TestCase):
         self.assertIn("assets/main.css", fragment)
         self.assertEqual(
             {a.relative_path: bytes(a.bytes) for a in assets},
-            {"host.js": b"host", "assets/main.css": b"css"},
+            {"host.js": b"host", "assets/main.css": b"css", "assets/index.js": b"index"},
         )
         self.assertEqual(methods, ["assistant.ready", "assistant.submit", "assistant.collect"])
         (bridge,) = self.bridges
@@ -254,7 +267,9 @@ class EditorTests(unittest.TestCase):
             with zipfile.ZipFile(self.archive, "a") as archive:
                 archive.writestr("host.js", b"")
                 archive.writestr("host.js", b"")
-        self.release.sha256 = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        _web._RELEASES[self.archive.name].sha256 = hashlib.sha256(
+            self.archive.read_bytes()
+        ).hexdigest()
         with self.assertRaisesRegex(ValueError, "duplicate"):
             self.show()
         self.assertFalse(self.bridges)
@@ -313,10 +328,12 @@ class EditorTests(unittest.TestCase):
     def test_member_and_archive_limits_apply_even_to_correctly_pinned_bytes(self):
         members = {f"assets/{i}.js": b"" for i in range(511)}
         release = self.pack({"host.js": b"", "assets/main.css": b"", **members})
-        with self.assertRaisesRegex(ValueError, "asset limits"):
+        with self.assertRaisesRegex(ValueError, "resource limits"):
             assistant.show(self.archive, self.server, release)
         self.archive.write_bytes(b"x" * (8 * 1024 * 1024 + 1))
-        self.release.sha256 = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        _web._RELEASES[self.archive.name].sha256 = hashlib.sha256(
+            self.archive.read_bytes()
+        ).hexdigest()
         with self.assertRaisesRegex(ValueError, "size"):
             self.show()
         self.library.open_packaged_dock.assert_not_called()

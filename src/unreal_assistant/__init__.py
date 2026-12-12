@@ -2,9 +2,18 @@
 
 from ._dock import close, show
 from ._menu import register_menu, unregister_menu
+from ._web import WEB_RELEASE, web_release
 
 __version__ = "0.1.0"
-__all__ = ["show", "close", "register_menu", "unregister_menu", "unregister"]
+__all__ = [
+    "WEB_RELEASE",
+    "web_release",
+    "show",
+    "close",
+    "register_menu",
+    "unregister_menu",
+    "unregister",
+]
 
 
 def unregister():

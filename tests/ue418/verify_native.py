@@ -6,12 +6,13 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from loopback_test import verify_loopback
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from ue418_assistant_test import fixture, installer, make_package
+from ue418_assistant_test import _web, fixture, installer, make_package
 sys.path.pop(0)
 
 
@@ -42,7 +43,7 @@ def compile_module(root, private, compiler):
     print(f"Compiled consumer and provider objects with UE 4.18.{version['PatchVersion']} headers.")
 
 
-def verify(auroraview_root, engine_root, adapter_root=None):
+def verify(auroraview_root, engine_root, adapter_root=None, archive=None, no_listen=False):
     compiler = ["cl.exe", "/nologo", "/std:c++14", "/W4"]
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
@@ -50,10 +51,15 @@ def verify(auroraview_root, engine_root, adapter_root=None):
         subprocess.run([*compiler, "/EHsc", "/LD", "/MT", "/I" + str(auroraview_root / "bindings/c/include"),
                         str(HERE / "mock_ffi.cpp"), "/Fe:" + str(runtime)],
                        cwd=temp, check=True, timeout=30)
-        archive, release = make_package(temp, fixture())
+        if archive is None:
+            archive, release = make_package(temp, fixture())
+        else:
+            release = _web.web_release(archive)
         output = temp / "plugin with spaces" / installer.PLUGIN
         output.parent.mkdir()
-        installer.stage(archive, release, auroraview_root, runtime, output, adapter_root)
+        with patch.dict(_web._RELEASES, {archive.name: release}):
+            installer.stage(archive, release, auroraview_root, runtime, output, adapter_root)
+            _, files, _ = _web.read_archive(archive, release)
         private = output / installer.MODULE / "Private"
         if engine_root:
             compile_module(engine_root, private, compiler)
@@ -70,13 +76,15 @@ def verify(auroraview_root, engine_root, adapter_root=None):
             fixed = configs.pop()
             assert fixed["content"]["kind"] == "fixed_assets"
             assert fixed["content"]["value"]["entry"] == (output / installer.WEB / installer.PANEL).as_posix()
-            assert set(fixed["content"]["value"]["resources"]) == {
-                "host.js", installer.BRIDGE, "assets/index.js", "assets/index.css"}
+            resources = {"host.js", installer.BRIDGE, *(n for n in files if n.startswith("assets/"))}
+            assert sorted(fixed["content"]["value"]["resources"]) == sorted(resources)
             assert fixed["bindings"] == ["assistant.identity", "assistant.read", "assistant.dispatch"]
             assert not fixed["dev_tools"] and not fixed["events"]
         if configs != [offline] * 5:
             raise AssertionError("Expected five strictly offline packaged client opens")
         print("UE 4.18 mock ABI lifecycle passed. No renderer or editor was run.")
+        if no_listen:
+            return
         probe = temp / "probe_test.exe"
         subprocess.run([*compiler, "/EHsc", "/MT", "/I" + str(private), str(HERE / "probe_test.cpp"),
                         "winhttp.lib", "/Fe:" + str(probe)], cwd=temp, check=True, timeout=30)
@@ -88,6 +96,8 @@ if __name__ == "__main__":
     parser.add_argument("--auroraview-root", type=Path, required=True)
     parser.add_argument("--engine-root", type=Path)
     parser.add_argument("--dcc-mcp-unreal-root", type=Path)
+    parser.add_argument("--archive", type=Path, help="Use a reviewed web ZIP instead of the fixture.")
+    parser.add_argument("--no-listen", action="store_true", help="Skip the TCP transport tests.")
     args = parser.parse_args()
     verify(args.auroraview_root.resolve(), args.engine_root.resolve() if args.engine_root else None,
-           args.dcc_mcp_unreal_root)
+           args.dcc_mcp_unreal_root, args.archive, args.no_listen)

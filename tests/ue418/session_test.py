@@ -7,11 +7,13 @@ import argparse
 import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import tempfile
 import time
@@ -34,9 +36,22 @@ CONTEXT = {"referenceSessionIds": ["b"], "skillIds": [LEVEL], "attachments": [
     {"name": "image.png", "mimeType": "image/png", "encoding": "base64",
      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRuoAAAAASUVORK5CYII="},
 ]}
+EMPTY_CONTEXT = {"referenceSessionIds": [], "skillIds": [], "attachments": []}
+TARGET = "3a6186e4-6a6c-44c1-a89b-8845d06a7031"
+INBOUND = "041dfe62-b406-403c-8fca-c039b50821bd"
+OUTBOUND = "fff2a52c-d815-4442-9fc0-0827bea14785"
+MAYA = {"dccType": "maya", "instanceId": "142aeb98-add5-4807-9e25-b8ac77cdf490", "pid": 123}
+PEER = {**MAYA, "id": TARGET, "label": "Maya 2024 · PID 123", "detail": "Scene.ma · 142aeb98"}
+OTHER_UE = {"dccType": "unreal", "instanceId": INSTANCE[:-1] + "0", "pid": 345,
+            "id": "f8208987-ed6b-49e1-a4b9-b4c199b941eb", "label": "Unreal · PID 345",
+            "detail": "Other level · 00ab00cd"}
+LAST = {"id": OUTBOUND, "label": PEER["label"], "detail": PEER["detail"], "sha256": "a1" * 32}
+DELIVERED = {"status": "delivered", "handoffId": OUTBOUND, "sha256": LAST["sha256"]}
+VERSION = {"handoffVersion": 1}
+NOTE = "🌏" * 512  # Exactly 2,048 UTF-8 bytes.
 
 
-def compile_driver(engine, directory):
+def compile_driver(engine, directory, no_listen=False):
     version = json.loads((engine / "Build/Build.version").read_text(encoding="utf-8-sig"))
     if (version["MajorVersion"], version["MinorVersion"]) != (4, 18):
         raise ValueError("Requires UE 4.18")
@@ -54,10 +69,17 @@ def compile_driver(engine, directory):
                "CORE_API=__declspec(dllimport)", "JSON_API=__declspec(dllimport)", "WITH_SERVER_CODE=1")
     libs = engine / "Intermediate/Build/Win64/UE4Editor/Development"
     driver = directory / "session_driver.exe"
+    session = PRIVATE / "AssistantSession.cpp"
+    transport = ["winhttp.lib"]
+    if no_listen:
+        # Shadow only the transport include beside an unmodified source copy.
+        session = Path(shutil.copyfile(session, directory / session.name))
+        shutil.copyfile(HERE / "fixture_transport.h", directory / "AssistantLoopback.h")
+        transport = []
     subprocess.run(["cl.exe", "/nologo", "/std:c++14", "/W4", "/bigobj", "/MD", "/GR-",
                     "/D_HAS_EXCEPTIONS=0", *("/I" + str(path) for path in includes),
-                    *("/D" + value for value in defines), str(PRIVATE / "AssistantSession.cpp"),
-                    str(HERE / "session_driver.cpp"), "winhttp.lib", str(libs / "UE4Editor-Core.lib"),
+                    *("/D" + value for value in defines), str(session),
+                    str(HERE / "session_driver.cpp"), *transport, str(libs / "UE4Editor-Core.lib"),
                     str(libs / "UE4Editor-Json.lib"), "/Fe:" + str(driver)],
                    cwd=directory, check=True, timeout=60)
     return driver
@@ -97,6 +119,26 @@ class Step:
     mode: str = ""
 
 
+def reply(step, pid, tokens, index):
+    data = step.data(pid) if callable(step.data) else step.data
+    if step.operation == "bootstrap" and data is None:
+        tokens[index] = secrets.token_hex(32)
+        expires = datetime.now(timezone.utc) + timedelta(minutes=30)
+        if step.mode == "offset":
+            expires = expires.astimezone(timezone(timedelta(hours=8)))
+        data = {"grant": tokens[index], "expiresAt": expires.isoformat(timespec="microseconds")}
+        if step.mode == "handoff":
+            data.update(VERSION)
+        if step.mode == "wrong-version":
+            data["handoffVersion"] = True
+    if step.mode == "echo":
+        data = {**snapshot(), "agent": {"id": AGENT, "name": next(iter(tokens.values()))}}
+    if step.status != 200:
+        return wire({"version": 1, "ok": False,
+                     "error": {"code": step.mode or "unauthorized", "message": "internal-only"}}).encode()
+    return data if isinstance(data, bytes) else wire({"version": 1, "ok": True, "data": data}).encode()
+
+
 class Listener(BaseHTTPRequestHandler):
     timeout = 3
 
@@ -112,16 +154,7 @@ class Listener(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         step = server.steps[index]
-        data = step.data
-        if step.operation == "bootstrap" and data is None:
-            token = secrets.token_hex(32)
-            server.tokens[index] = token
-            expires = datetime.now(timezone.utc) + timedelta(minutes=30)
-            if step.mode == "offset":
-                expires = expires.astimezone(timezone(timedelta(hours=8)))
-            data = {"grant": token, "expiresAt": expires.isoformat(timespec="microseconds")}
-        if step.mode == "echo":
-            data = {**snapshot(), "agent": {"id": AGENT, "name": next(iter(server.tokens.values()))}}
+        body = reply(step, server.child.pid, server.tokens, index)
         if step.mode == "rotate":
             other = server.descriptor.with_suffix(".new")
             other.write_bytes(server.descriptor.read_bytes())
@@ -140,10 +173,6 @@ class Listener(BaseHTTPRequestHandler):
             return
         if step.mode == "stall":
             time.sleep(1.9)
-        body = data if isinstance(data, bytes) else wire({"version": 1, "ok": True, "data": data}).encode()
-        if step.status != 200:
-            body = wire({"version": 1, "ok": False,
-                         "error": {"code": step.mode or "unauthorized", "message": "internal-only"}}).encode()
         try:
             self.send_response(step.status)
             self.send_header("Content-Type", "text/plain" if step.mode == "type" else "application/json")
@@ -166,7 +195,8 @@ def check_requests(server):
     assert actual == expected, (actual, expected)
     token = None
     request_ids = set()
-    for index, (step, (method, path, headers, raw)) in enumerate(zip(server.steps, server.requests)):
+    for index, (method, path, headers, raw) in enumerate(server.requests):
+        step = server.steps[index]
         assert (method, path) == ("POST", "/assistant/v1")
         assert headers["Host"] == f"127.0.0.1:{server.server_port}"
         assert headers["Content-Type"] == "application/json"
@@ -176,15 +206,53 @@ def check_requests(server):
             token = server.tokens.get(index)
         else:
             assert token and headers.get_all("Authorization") == ["Bearer " + token]
-        assert len(raw) <= 2 * 1024 * 1024
-        assert all(value.encode() not in raw for value in server.tokens.values())
-        body = json.loads(raw.decode("utf-8"))
-        if step.operation == "send":
-            key = body["payload"].pop("requestId")
-            assert uuid.UUID(key).version == 4 and str(uuid.UUID(key)) == key and key not in request_ids
-            request_ids.add(key)
-        assert body == {"version": 1, "operation": step.operation, "payload": step.payload or {},
-                        "instance": {"dccType": "unreal", "pid": server.child.pid, "instanceId": INSTANCE}}
+        check_envelope(step, raw, server.child.pid, server.tokens, request_ids)
+
+
+def check_envelope(step, raw, pid, tokens, request_ids):
+    assert len(raw) <= 2 * 1024 * 1024
+    assert all(value.encode() not in raw for value in tokens.values())
+    body = json.loads(raw.decode("utf-8"))
+    if step.operation == "send":
+        key = body["payload"].pop("requestId")
+        assert uuid.UUID(key).version == 4 and str(uuid.UUID(key)) == key and key not in request_ids
+        request_ids.add(key)
+    assert body == {"version": 1, "operation": step.operation, "payload": step.payload or {},
+                    "instance": {"dccType": "unreal", "pid": pid, "instanceId": INSTANCE}}
+
+
+def exercise_pipes(exe, env, steps, calls):
+    script = exe.parent / "calls.txt"
+    script.write_bytes(("\n".join(calls) + "\n").encode())
+    tokens = {}
+    with subprocess.Popen([str(exe), str(script), "-ansimalloc", "-unattended"], env=env,
+                          cwd=exe.parent, creationflags=subprocess.CREATE_NO_WINDOW,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        try:
+            replies = b"".join(str(step.status).encode() + b"\t" + reply(step, child.pid, tokens, i)
+                               + b"\n" for i, step in enumerate(steps))
+            output, _ = child.communicate(replies, timeout=20)
+            assert child.returncode == 0, child.returncode
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    requests, views = [], []
+    for line in output.splitlines():
+        (requests if line.startswith(b"@") else views).append(line)
+    assert len(requests) == len(steps), (len(requests), len(steps))
+    token = ""
+    ids = set()
+    for index, request in enumerate(requests):
+        grant, raw = request[1:].split(b"\t", 1)
+        step = steps[index]
+        if step.operation == "bootstrap":
+            token = tokens[index]
+            assert not grant
+        else:
+            assert grant == token.encode()
+        check_envelope(step, raw, child.pid, tokens, ids)
+    return check_views(b"\n".join(views), calls, tokens, child.pid)
 
 
 def exercise(exe, env, steps, calls):
@@ -217,27 +285,296 @@ def exercise(exe, env, steps, calls):
         if any(step.mode == "interrupt" for step in steps):
             assert server.interrupted
         output.seek(0)
-        raw = output.read()
-        assert b"internal-only" not in raw and all(t.encode() not in raw for t in server.tokens.values())
-        rows = []
-        for index, line in enumerate(raw.splitlines()):
-            try:
-                rows.append(False if line == b"-" else json.loads(line))
-            except ValueError as exc:
-                raise AssertionError(f"Malformed view {index}, {len(line)} bytes of {len(raw)} total") from exc
-        assert len(rows) == len(calls) - calls.count("close")
-        return rows
+        return check_views(output.read(), calls, server.tokens, server.child.pid)
 
 
-def run(exe, env):
+def check_views(raw, calls, tokens, pid):
+    assert b"internal-only" not in raw and all(t.encode() not in raw for t in tokens.values())
+    rows = []
+    for index, line in enumerate(raw.splitlines()):
+        try:
+            rows.append(False if line == b"-" else json.loads(line))
+        except ValueError as exc:
+            raise AssertionError(f"Malformed view {index}, {len(line)} bytes of {len(raw)} total") from exc
+    assert len(rows) == len(calls) - calls.count("close")
+    for row in rows:
+        if isinstance(row, dict):
+            for packet in row.get("composer", {}).get("handoffs", []):
+                assert packet["target"] == {"dccType": "unreal", "instanceId": INSTANCE, "pid": pid}
+                assert packet["note"] == ""
+    return rows
+
+
+def handoff_cases(case, boot, initial, opened, selected, revoke):
+    def local(pid):
+        return {"dccType": "unreal", "instanceId": INSTANCE, "pid": pid}
+
+    def incoming(pid):
+        return {**LAST, "id": INBOUND, "note": NOTE, "source": MAYA, "target": local(pid)}
+
+    def projected(pid):
+        return {**COMPOSER, "targets": [PEER, OTHER_UE], "handoffs": [{**incoming(pid), "note": ""}],
+                "lastHandoff": LAST}
+
+    def private(pid):
+        hidden = {"secret": "internal-only"}
+        own = {**PEER, **local(pid), "id": INSTANCE}
+        item = {**incoming(pid), **hidden, "source": {**MAYA, **hidden},
+                "target": {**local(pid), **hidden}}
+        return {"targets": [own, {**PEER, **hidden}, OTHER_UE], "handoffs": [item],
+                "lastHandoff": {**LAST, **hidden}}
+
+    def view(extra):
+        def response(pid):
+            patch = extra(pid) if callable(extra) else extra
+            return {**snapshot("a"), "composer": {**COMPOSER, **patch}}
+
+        return Step("getSnapshot", response, {"sessionId": "a", **VERSION})
+
+    def intent(context, text=SEND["text"]):
+        return dispatch({**SEND, "text": text, "context": context})
+
+    def sent(context, text=SEND["text"], data=None, **options):
+        if data is None:
+            data = DELIVERED if "handoffTargetId" in context else receipt("queued")
+        return Step("send", data, {"sessionId": "a", "text": text, "context": context},
+                    **options)
+
+    negotiated = Step("bootstrap", mode="handoff")
+    unselected = {**snapshot(), "composer": {**COMPOSER, "targets": [PEER], "lastHandoff": LAST}}
+    start = [negotiated, Step("getSnapshot", unselected, VERSION), opened]
+    prefix = [READ, dispatch(OPEN), READ]
+    current = view(private)
+    share = {**EMPTY_CONTEXT, "handoffTargetId": TARGET}
+    receive = {**EMPTY_CONTEXT, "handoffId": INBOUND}
+    with_skill = {**receive, "skillIds": [LEVEL]}
+    with_file = {**with_skill, "attachments": CONTEXT["attachments"][:1]}
+    same_host = {**share, "handoffTargetId": OTHER_UE["id"]}
+    rows = case([*start, current, sent(share, NOTE), current, sent(with_skill), current,
+                 sent(with_file), current, sent(same_host), revoke],
+                [*prefix, intent(share, NOTE), READ, intent(with_skill), READ, intent(with_file),
+                 READ, intent(same_host), "close"])
+    assert rows[0]["composer"] == {**COMPOSER, "targets": [PEER]}
+    assert all(rows[i] is None for i in (3, 5, 7, 9))
+    for row in rows[2:9:2]:
+        composer = row["composer"]
+        pid = composer["handoffs"][0]["target"]["pid"]
+        assert composer == projected(pid)
+
+    # Source context IDs belong to the other editor. Only the outgoing
+    # receipt's context must match the local selection.
+    origin = {"clientId": MAYA["instanceId"], "contextId": "source_session-7",
+              "recordId": INBOUND, "kind": "handoff"}
+    receipt_ids = {"clientId": INSTANCE, "contextId": "a", "recordId": OUTBOUND, "kind": "handoff"}
+
+    def identified(pid):
+        packet = {**incoming(pid), **origin, "note": "", "body": "internal-only"}
+        return {"targets": [{**PEER, **origin}], "handoffs": [packet],
+                "lastHandoff": {**LAST, **receipt_ids, "transcript": "internal-only"}}
+
+    forged = []
+    for key, value in origin.items():
+        forged.extend((intent({**receive, key: value}), intent({**share, key: value}),
+                       intent({**EMPTY_CONTEXT, key: value}),
+                       dispatch({**SEND, "context": receive, key: value})))
+    forged.extend((intent({**receive, "handoffId": origin["clientId"]}),
+                   intent({**receive, "handoffId": origin["contextId"]}),
+                   intent({**receive, "handoffId": receipt_ids["recordId"]}),
+                   intent({**receive, "attachments": CONTEXT["attachments"][1:]}),
+                   intent({**with_file, "referenceSessionIds": ["b"]})))
+    rows = case([*start, view(identified), sent(with_file), view(identified), sent(receive), revoke],
+                [*prefix, *forged, intent(with_file), READ, intent(receive), "close"])
+    assert rows[3:3 + len(forged)] == [False] * len(forged)
+    assert rows[-3] is None and rows[-1] is None
+    for row in (rows[2], rows[-2]):
+        composer = row["composer"]
+        pid = composer["handoffs"][0]["target"]["pid"]
+        assert composer == {**COMPOSER, "targets": [PEER],
+                            "handoffs": [{**incoming(pid), **origin, "note": ""}],
+                            "lastHandoff": {**LAST, **receipt_ids}}
+
+    def partial(pid):
+        return {"handoffs": [{**incoming(pid), "note": "", "clientId": MAYA["instanceId"]}],
+                "lastHandoff": {**LAST, "kind": "handoff"}}
+
+    rows = case([*start, view(partial), revoke], [*prefix, "close"])
+    packet = rows[2]["composer"]["handoffs"][0]
+    assert packet == {**incoming(packet["target"]["pid"]), "note": "", "clientId": MAYA["instanceId"]}
+    assert rows[2]["composer"]["lastHandoff"] == {**LAST, "kind": "handoff"}
+    print("Read-only origin IDs, empty notes, local text and Skill, and unchanged wire selectors passed.")
+
+    invalid = [
+        {**share, "handoffId": INBOUND}, {**share, "target": MAYA},
+        {**receive, "source": MAYA}, {**receive, "sha256": LAST["sha256"]},
+        {**share, "referenceSessionIds": ["b"]}, {**share, "skillIds": [LEVEL]},
+        {**share, "attachments": CONTEXT["attachments"][:1]},
+        {**share, "attachments": CONTEXT["attachments"][1:]},
+        {**receive, "referenceSessionIds": ["b"]},
+        {**with_skill, "attachments": CONTEXT["attachments"]},
+        {**receive, "skillIds": ["maya-scene"]}, {**EMPTY_CONTEXT, "handoffID": INBOUND},
+        {**EMPTY_CONTEXT, "handoff_target_id": TARGET},
+    ]
+    for key, allowed, other in (("handoffTargetId", TARGET, INBOUND), ("handoffId", INBOUND, TARGET)):
+        invalid.extend({**EMPTY_CONTEXT, key: value} for value in (
+            None, True, 12, {}, [], "", allowed[:8], allowed.upper(), other, OUTBOUND,
+            MAYA["instanceId"], INSTANCE, str(uuid.uuid4()),
+        ))
+    blocked = [intent(item) for item in invalid] + [intent(share, NOTE + "x")]
+    rows = case([*start, current, sent(receive), revoke],
+                [*prefix, *blocked, intent(receive), "close"])
+    assert rows[3:-1] == [False] * len(blocked) and rows[-1] is None
+
+    # The same display identity can reappear under a different grant. Only
+    # the latest server-assigned selector can authorize a send.
+    new = str(uuid.uuid4())
+    replaced = view({"targets": [{**PEER, "id": new}], "handoffs": []})
+    changed = {**share, "handoffTargetId": new}
+    rows = case([*start, current, replaced, sent(changed), view({}), sent(CONTEXT), revoke],
+                [*prefix, READ, intent(share), intent(receive), intent(changed), READ,
+                 intent(changed), intent(receive), intent(CONTEXT), "close"])
+    assert rows[3]["composer"]["handoffs"] == [] and "lastHandoff" not in rows[3]["composer"]
+    assert rows[4:7] == [False, False, None]
+    assert rows[7]["composer"] == COMPOSER and rows[8:] == [False, False, None]
+    print("Read-only handoff projection, explicit sends, isolation and selector rotation passed.")
+
+    def malformed(pid):
+        row = incoming(pid)
+        nil = str(uuid.UUID(int=0))
+        for collection in ("targets", "handoffs"):
+            for value in (None, {}, ["bad"]):
+                yield {collection: value}
+        yield {"targets": [PEER] * 8}
+        yield {"handoffs": [row] * 17}
+        yield {"targets": [PEER, {**OTHER_UE, "id": TARGET}]}
+        yield {"handoffs": [row, row]}
+        yield {"targets": [PEER], "handoffs": [{**row, "id": TARGET}]}
+        for change in ({"id": nil}, {"id": "short"}, {"label": 123}, {"detail": None}):
+            yield {"targets": [{**PEER, **change}]}
+            yield {"handoffs": [{**row, **change}]}
+            yield {"lastHandoff": {**LAST, **change}}
+        yield {"targets": [PEER, {**PEER, "id": OTHER_UE["id"]}]}
+        yield {"targets": [{**PEER, "id": TARGET.upper()}]}
+        yield {"targets": [{**PEER, "label": "    "}]}
+        yield {"targets": [{**PEER, "pid": pid}]}
+        yield {"targets": [{**PEER, "instanceId": INSTANCE}]}
+        for change in ({"instanceId": nil}, {"instanceId": INSTANCE[:8]},
+                       {"instanceId": INSTANCE + "1"}, {"dccType": "Maya"}, {"dccType": "tool"},
+                       {"pid": "123"}, {"pid": 0}, {"pid": -1}, {"pid": 1.5}, {"pid": 2**32}):
+            yield {"targets": [{**PEER, **change}]}
+            yield {"handoffs": [{**row, "source": {**MAYA, **change}}]}
+        for target in (None, {**local(pid), "pid": pid + 1}, {**local(pid), "dccType": "maya"},
+                       {**local(pid), "instanceId": OTHER_UE["instanceId"]}):
+            yield {"handoffs": [{**row, "target": target}]}
+        yield {"handoffs": [{**row, "source": local(pid)}]}
+        yield {"handoffs": [{**row, "source": {**MAYA, "pid": pid}}]}
+        yield {"handoffs": [{**row, "source": {**MAYA, "instanceId": INSTANCE}}]}
+        yield {"handoffs": [{**row, "note": NOTE + "x"}]}
+        yield {"handoffs": [{**row, "note": 1}]}
+        yield {"handoffs": [{**row, **origin, "clientId": INSTANCE}]}
+        yield {"handoffs": [{**row, **origin, "recordId": OUTBOUND}]}
+        yield {"lastHandoff": {**LAST, **receipt_ids, "clientId": MAYA["instanceId"]}}
+        yield {"lastHandoff": {**LAST, **receipt_ids, "contextId": "b"}}
+        yield {"lastHandoff": {**LAST, **receipt_ids, "recordId": INBOUND}}
+        for change in ({"clientId": "142aeb98"}, {"contextId": ""}, {"contextId": False},
+                       {"contextId": "../other"}, {"contextId": "s" * 101}, {"recordId": None},
+                       {"kind": "Handoff"}, {"kind": "tool"}, {"kind": 1}, {"clientID": INSTANCE}):
+            yield {"handoffs": [{**row, **change}]}
+            yield {"lastHandoff": {**LAST, **change}}
+        for value in (None, "a" * 63, "a" * 65, "g" * 64):
+            yield {"handoffs": [{**row, "sha256": value}]}
+            yield {"lastHandoff": {**LAST, "sha256": value}}
+
+    # A failed read cannot leave the previous selector set active.
+    @lru_cache(maxsize=1)
+    def invalid_rows(pid):
+        return tuple(malformed(pid))
+
+    failures = [view(lambda pid, i=i: invalid_rows(pid)[i]) for i, _ in enumerate(invalid_rows(1234))]
+    rows = case([*start, current, *failures, view({}), sent(EMPTY_CONTEXT), revoke],
+                [*prefix, *([READ, intent(share), intent(receive)] * len(failures)),
+                 READ, intent(EMPTY_CONTEXT), "close"])
+    assert rows[3:-2] == [False] * (3 * len(failures))
+    assert rows[-2]["composer"] == COMPOSER and rows[-1] is None
+
+    def limits(pid):
+        targets = [{**PEER, "id": str(uuid.uuid4()), "instanceId": str(uuid.uuid4()), "pid": pid + i + 1}
+                   for i in range(7)]
+        items = [{**incoming(pid), "id": str(uuid.uuid4())} for _ in range(16)]
+        return {"targets": targets, "handoffs": items}
+
+    rows = case([*start, view(limits), revoke], [*prefix, "close"])
+    assert len(rows[2]["composer"]["targets"]) == 7
+    assert len(rows[2]["composer"]["handoffs"]) == 16
+    print("Handoff peer, digest, identity, array and note boundaries passed.")
+
+    # No grant opt-in means no wire extension, even if a snapshot contains
+    # unnegotiated fields. A new grant never inherits the old version or IDs.
+    legacy = Step("getSnapshot", current.data, {"sessionId": "a"})
+    for old_boot in (boot, Step("bootstrap", mode="wrong-version")):
+        rows = case([old_boot, initial, opened, legacy, sent(CONTEXT), revoke],
+                    [*prefix, intent(share), intent(receive), intent(CONTEXT), "close"])
+        assert rows[2]["composer"] == COMPOSER and rows[3:] == [False, False, None]
+    expired = Step("getSnapshot", payload=current.payload, status=401)
+    rows = case([*start, current, expired, boot, initial, opened, selected, sent(CONTEXT), revoke],
+                [*prefix, *prefix, intent(share), intent(receive), intent(CONTEXT), "close"])
+    assert rows[3]["sessionId"] is None and rows[5]["composer"] == COMPOSER
+    assert rows[6:] == [False, False, None]
+    old = snapshot("a")
+    del old["composer"]
+    ordinary = Step("send", receipt(), {"sessionId": "a", "text": SEND["text"]})
+    rows = case([*start, current, Step("getSnapshot", old, current.payload), ordinary, revoke],
+                [*prefix, READ, intent(share), intent(receive), dispatch(SEND), "close"])
+    assert "composer" not in rows[3] and rows[4:] == [False, False, None]
+    for context in (share, receive):
+        unavailable = sent(context, status=409, mode="instance_unavailable")
+        rows = case([*start, current, unavailable, view({}), sent(CONTEXT), revoke],
+                    [*prefix, intent(context), intent(context), READ, intent(context), intent(CONTEXT), "close"])
+        assert rows[3:5] == [False, False] and rows[5]["composer"] == COMPOSER
+        assert rows[6:] == [False, None]
+    unavailable = Step("getSnapshot", payload=current.payload, status=409, mode="instance_unavailable")
+    rows = case([*start, current, sent(share, status=409, mode="instance_unavailable"), unavailable, revoke],
+                [*prefix, intent(share), READ, READ, intent(share), "close"])
+    assert rows[3:] == [False] * 4
+    for change in ("generation", "missing", "pid", "uuid", "stop"):
+        rows = case([*start, current, revoke],
+                    [*prefix, change, intent(share), intent(receive), READ, "close"])
+        assert rows[3:] == [False] * 4
+    print("Handoff negotiation, legacy requests, registration loss and grant reset passed.")
+
+    # A delivery never returns a model run or grants a new inbound selector.
+    failures = [receipt(), {**DELIVERED, "status": "queued"}, {**DELIVERED, "handoffId": "short"},
+                {**DELIVERED, "sha256": "z" * 64}, {**DELIVERED, "runKey": "run-1"}]
+    steps = [*start]
+    calls = prefix[:2]
+    for bad in failures:
+        steps.extend((current, sent(share, data=bad)))
+        calls.extend((READ, intent(share), intent(share)))
+    steps.extend((current, sent(receive, data=DELIVERED), current, sent(share),
+                  view({"lastHandoff": LAST}), sent(CONTEXT), revoke))
+    calls.extend((READ, intent(receive), READ, intent(share), READ, intent({**receive, "handoffId": OUTBOUND}),
+                  intent(CONTEXT), "close"))
+    rows = case(steps, calls)
+    for index in range(len(failures)):
+        assert rows[3 + index * 3:5 + index * 3] == [False, False]
+    assert rows[-6] is False and rows[-4] is None and rows[-2:] == [False, None]
+    assert rows[-3]["composer"]["lastHandoff"] == LAST and "pending" not in rows[-3]
+    assert rows[-3]["canSend"] and not rows[-3]["canCancel"]
+    print("Standalone delivered receipts, no run polling, no replay and display-only receipt passed.")
+
+
+def run(exe, env, no_listen=False):
     def case(steps, calls):
-        return exercise(exe, env, steps, calls)
+        transport = exercise_pipes if no_listen else exercise
+        return transport(exe, env, steps, calls)
 
     boot = Step("bootstrap")
     initial = Step("getSnapshot", snapshot())
     opened = Step("open", snapshot("a"), {"sessionId": "a"})
     selected = Step("getSnapshot", snapshot("a"), {"sessionId": "a"})
     revoke = Step("revoke", {"state": "revoked"})
+    if no_listen:
+        handoff_cases(case, boot, initial, opened, selected, revoke)
+        return
 
     def send(context=None, **options):
         payload = {"sessionId": "a", "text": SEND["text"]}
@@ -384,19 +721,23 @@ def run(exe, env):
                      Step("getSnapshot", {**snapshot(), "agent": {"id": "foreign"}})):
         assert case([boot, response, revoke], [READ, "close"]) == [False]
     print("Invalid grants, wrong scopes, malformed, truncated and oversized responses rejected.")
+    handoff_cases(case, boot, initial, opened, selected, revoke)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-root", required=True, type=Path)
-    engine = parser.parse_args().engine_root.resolve() / "Engine"
+    parser.add_argument("--no-listen", action="store_true",
+                        help="Run handoff contracts through pipes only, without WinHTTP or TCP.")
+    args = parser.parse_args()
+    engine = args.engine_root.resolve() / "Engine"
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        driver = compile_driver(engine, root)
+        driver = compile_driver(engine, root, args.no_listen)
         home = str(root / "isolated profile")
         env = dict(os.environ, CUEMESH_HOME=home, USERPROFILE=home,
                    PATH=str(engine / "Binaries/Win64") + os.pathsep + os.environ["PATH"])
-        run(driver, env)
+        run(driver, env, args.no_listen)
 
 
 if __name__ == "__main__":

@@ -64,6 +64,8 @@ import sys
 sys.path.insert(0, 'stage')
 import unreal_assistant as package
 assert package.__version__ == '0.1.0'
+assert package.WEB_RELEASE.version == '0.1.1'
+assert package.web_release('dcc-assistant-web-0.1.0.zip').version == '0.1.0'
 assert importlib.metadata.requires('unreal-assistant') == ['dcc-assistant-host==0.1.0']
 hook = importlib.resources.files(package) / 'resources/Content/Python/dcc_buddy_unreal.py'
 plugin = runpy.run_path(str(hook))

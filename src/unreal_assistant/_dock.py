@@ -10,6 +10,7 @@ from weakref import ref
 
 from ._assets import dock_assets, trusted_fragment, verified_assets
 from ._editor import TITLE, instance_id, require_editor_thread
+from ._web import dock_release
 
 _VIEW = "DccBuddyUnreal"
 _METHODS = ("assistant.ready", "assistant.submit", "assistant.collect")
@@ -120,11 +121,9 @@ def show(archive, server, release=None):
         raise RuntimeError("DCC Buddy requires a running local Unreal adapter with a full UUID")
 
     import unreal
-    from dcc_assistant_host.bundle import PIN
 
-    if release is None:
-        release = PIN
     archive = Path(archive)
+    release = dock_release(archive, release)
     library = unreal.AuroraViewDockLibrary
     if _dock is not None:
         if (
