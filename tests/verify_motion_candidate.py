@@ -26,13 +26,18 @@ def verify(directory):
 
     entry = bundle.packaged_entry()
     archive = directory / "unreal" / bundle.PIN.filename
-    published = _web.web_release(archive)
-    if published is not _web._LEGACY and published != bundle.PIN:
-        raise ValueError("SDK and Unreal releases differ")
+    # The original 0.1.0 motion candidate has its own SDK-only release pin.
+    # Two 0.1.6 builds share a filename, so the installed digest must select one.
+    if bundle.PIN.filename == _web._LEGACY.filename:
+        published = _web._LEGACY
+        members = 110
+    else:
+        published = _web.web_release(archive, bundle.PIN)
+        members = _web._LARGE[published][1]
     if _web.dock_release(archive) is not bundle.PIN:
         raise ValueError("The default dock did not resolve the candidate SDK pin")
     digest, files, css = installer.read_archive(archive, bundle.PIN)
-    if digest != bundle.PIN.sha256 or len(files) != 110:
+    if digest != bundle.PIN.sha256 or len(files) != members:
         raise ValueError("Unexpected UE 4.18 release")
     selected, styles = _assets.verified_assets(archive, bundle.PIN)
     if "host.js" not in selected or styles != css or len(styles) != 1:
