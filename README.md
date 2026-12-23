@@ -92,7 +92,7 @@ The web version is independent of the plugin and Python distribution versions.
 
 | ZIP | SHA-256 |
 | --- | --- |
-| `dcc-assistant-web-0.1.6.zip` | `95dbde75099682510d2cd11c6620d0e7527b91401cb42843efcd708fbd710f6a` |
+| `dcc-assistant-web-0.1.6.zip` | `afc980dd44fa295091cb3eee6cfcbaf0ad87d5cf807bc92252e3597e9d5e59d8` |
 | `dcc-assistant-web-0.1.5.zip` | `359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b` |
 | `dcc-assistant-web-0.1.4.zip` | `8c592159d74a75b031f5ae426ba5d88dbab0b13b3945d411d580aaa486d3a937` |
 | `dcc-assistant-web-0.1.3.zip` | `0be873bd9c1d5becd4339439bac81d52848948811716697ebc82cb3dd665c58f` |
@@ -106,6 +106,13 @@ only `host.js` and `assets/` on the packaged origin. See the
 for the per-member report and the real ZIP / SDK test.
 
 ### Shared conversation and local input
+
+The 0.1.6 entry selects the [verified main build](https://github.com/dcc-mcp/dcc-assistant/actions/runs/50572466406)
+at `56de7efb95895610d6482db2ace62e659efc2d50`. Both Unreal paths validate
+all 112 members. Existing kits can still supply the earlier 0.1.6 SDK pin
+`95dbde75099682510d2cd11c6620d0e7527b91401cb42843efcd708fbd710f6a`.
+The UE5 dock uses the host SDK for scoped follow-ups. The UE 4.18 native
+bridge keeps its existing capabilities and does not advertise follow-ups.
 
 Version 0.1.6 reads a small set of Desktop defaults on each full snapshot.
 The engine can supply its own theme. The panel uses the shared chat font,
