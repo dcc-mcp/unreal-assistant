@@ -32,16 +32,23 @@ WORKSPACE = WebRelease(
 UNIFIED = WebRelease(
     "0.1.5", "359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b"
 )
-LINKED = WebRelease(
+_PREFERENCES = WebRelease(
     "0.1.6", "95dbde75099682510d2cd11c6620d0e7527b91401cb42843efcd708fbd710f6a"
 )
+LINKED = WebRelease(
+    "0.1.6", "a2ac5e8b8977a4d7b725f7b0d23a842dea64330e5878e9e6d2276ee7c07ee3b1"
+)
 _LARGE = {
-    LINKED: (19_658_046, 110, 20_731_011),
+    _PREFERENCES: (19_658_046, 110, 20_731_011),
+    LINKED: (19_887_579, 112, 21_773_274),
     UNIFIED: (19_657_328, 110, 20_729_031),
     STREAM: (19_050_347, 110, 20_075_293),
     WORKSPACE: (19_053_200, 110, 20_084_752),
 }
-_RELEASES = {release.filename: release for release in (WEB_RELEASE, _LEGACY, *_LARGE)}
+_RELEASES = {
+    release.filename: release for release in (WEB_RELEASE, _LEGACY, *_LARGE)
+    if release != _PREFERENCES
+}
 MAX_ARCHIVE = 8 * 1024 * 1024
 _MAX_UNPACKED = 32 * 1024 * 1024
 _RESERVED = re.compile(r"(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\.|$)", re.I)
@@ -54,6 +61,10 @@ def web_release(archive, expected=None):
     release = _RELEASES.get(name)
     if release is None or (expected is not None and name != expected.filename):
         raise ValueError("Unexpected Assistant release filename")
+    # The older SDK and the run-input build share a filename. Only an explicit
+    # reviewed pin may select the previous build. Never infer it from ZIP contents.
+    if expected == _PREFERENCES:
+        return _PREFERENCES
     if expected is not None and release.sha256 != expected.sha256:
         raise ValueError("Assistant release SHA-256 mismatch")
     return release
