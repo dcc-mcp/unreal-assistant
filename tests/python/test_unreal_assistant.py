@@ -45,6 +45,9 @@ class Session:
         self.limit = 1024 * 1024
 
     def call(self, intent):
+        return self._post("getSnapshot", {})
+
+    def _post(self, operation, payload):
         return {"composer": {"imageBytes": self.limit}}
 
 
@@ -270,6 +273,33 @@ class EditorTests(unittest.TestCase):
         session.limit = 512
         self.assertEqual(session.call({"type": "read"})["composer"]["imageBytes"], 512)
 
+    def test_dock_restricts_runtime_quotas_before_sdk_admission(self):
+        mib = 1024 * 1024
+        caps = {"imageBytes": mib, "maxImages": 12, "maxAttachments": 12,
+                "totalAttachmentBytes": 12 * mib}
+        for limit, image, count, files, total in (
+            (65536, 32768, 1, 8, 32768),
+            (2 * mib, mib, 1, 8, mib + 32768),
+            (18 * mib, mib, 12, 12, 12 * mib),
+        ):
+            with self.subTest(limit=limit):
+                result = _dock._dock_snapshot({"workbench": {"port": 9876}, "composer": caps.copy()}, limit)
+                self.assertNotIn("workbench", result)
+                self.assertEqual(result["composer"], {
+                    "imageBytes": image, "maxImages": count, "maxAttachments": files,
+                    "totalAttachmentBytes": total,
+                })
+        for value in (0, -1, True, None, "2", 1.5):
+            result = _dock._dock_snapshot({"composer": {"maxImages": value}}, 2 * mib)
+            self.assertEqual(result, {"composer": {"maxImages": 0}})
+        reduced = {"imageBytes": 512, "maxImages": 0, "maxAttachments": 2, "totalAttachmentBytes": 256}
+        self.assertEqual(_dock._dock_snapshot({"composer": reduced.copy()}, 65536)["composer"], reduced)
+        self.show()
+        session = self.bridges[-1].transport
+        with self.assertRaises(ValueError):
+            session._post("workbenchInput", {})
+        self.library.get_packaged_dock_message_limit.assert_called_once()
+
     def test_wrong_digest_missing_modules_and_untrusted_filenames_fail_before_mount(self):
         self.archive.write_bytes(b"tampered")
         with self.assertRaisesRegex(ValueError, "digest"):
@@ -447,7 +477,7 @@ class EditorTests(unittest.TestCase):
         self.library.open_packaged_dock.assert_not_called()
 
     def prepare_focus(self, verify):
-        self.enterContext(patch.object(_dock, "resolve_dock_request", return_value=_web.FOCUS))
+        self.enterContext(patch.object(_dock, "resolve_dock_request", return_value=_web.WORKBENCH))
         self.enterContext(patch.object(_dock, "verified_assets", side_effect=verify))
         assistant.show(self.archive, self.server)
         self.assertIsNotNone(_dock._opening)

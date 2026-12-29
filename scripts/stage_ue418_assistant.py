@@ -51,6 +51,12 @@ def _panel_files(files):
     html = (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta name="referrer" content="no-referrer">'
+        # The native companion has no authenticated workbench frame binding.
+        '<meta http-equiv="Content-Security-Policy" content="'
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; connect-src 'none'; frame-src 'none'; "
+        "base-uri 'none'; form-action 'none'; object-src 'none'\">"
         '<title>DCC Buddy</title>' + styles +
         f'<script type="module" src="./{BRIDGE}"></script></head>'
         '<body><main id="root">Unreal 助手 · 正在连接</main></body></html>'

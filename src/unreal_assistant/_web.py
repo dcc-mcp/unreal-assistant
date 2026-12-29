@@ -41,8 +41,16 @@ LINKED = WebRelease(
 FOCUS = WebRelease(
     "0.1.7", "e0e6b2c33a9afd1be4de3e3f3cd2180939fb0ac97b01d63f7a593f7025c50d2c"
 )
-WEB_RELEASE = FOCUS
+# dcc-mcp/dcc-assistant PR #27, d79f0dee4a9ef60b0bf280c26c6a8830b7156e39
+# Review run 52506511721. A locally rebuilt 0.1.8 is not a release input.
+WORKBENCH = WebRelease(
+    "0.1.8", "976abd481dcc66cc652efa49401c74e8172f28f460f4f34f392b7a000e924e30"
+)
+WEB_RELEASE = WORKBENCH
+DEFERRED_RELEASES = (FOCUS, WORKBENCH)
+_DEFERRED_NAMES = frozenset(release.filename for release in DEFERRED_RELEASES)
 _LARGE = {
+    WORKBENCH: (19_907_723, 112, 21_843_167),
     FOCUS: (19_899_875, 112, 21_816_988),
     _PREFERENCES: (19_658_046, 110, 20_731_011),
     LINKED: (19_887_579, 112, 21_773_274),
@@ -147,7 +155,7 @@ def _installed_pin(archive, expected):
 
 def resolve_dock_request(archive, expected=None):
     """The focus worker checks size, digest and inventory before reflection."""
-    if archive.name == FOCUS.filename:
+    if archive.name in _DEFERRED_NAMES:
         pin, _ = _sdk_release(archive, expected)
         return pin
     return dock_release(archive, expected)
@@ -157,7 +165,7 @@ def dock_release(archive, expected=None):
     """The SDK launcher may omit the release when opening its own kit."""
     archive = Path(archive)
     web_release(archive)  # Reject unrecognized names before any filesystem access.
-    if archive.name == FOCUS.filename or archive.stat().st_size > MAX_ARCHIVE:
+    if archive.name in _DEFERRED_NAMES or archive.stat().st_size > MAX_ARCHIVE:
         return _installed_pin(archive, expected)
     return web_release(archive, expected)
 
@@ -229,7 +237,7 @@ def read_archive(archive, release):
     archive = Path(archive)
     if release is not None and archive.name != release.filename:
         raise ValueError("Unexpected Assistant release filename")
-    if archive.name == FOCUS.filename or archive.stat().st_size > MAX_ARCHIVE:
+    if archive.name in _DEFERRED_NAMES or archive.stat().st_size > MAX_ARCHIVE:
         if release is None:
             raise ValueError("Assistant archive size is too large")
         pin = _installed_pin(archive, release)

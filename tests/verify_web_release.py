@@ -44,6 +44,10 @@ def check_graph(archive):
     assert b"from './host.js'" in panel[native.BRIDGE]
     assert b"connect-src 'none'" in files["index.html"]
     assert b"base-uri 'none'" in files["index.html"]
+    if pin == _web.WORKBENCH:
+        assert len(assets) == 105 and len(files) == 112
+        assert b"frame-src http://127.0.0.1:*;" in files["index.html"]
+        assert b"frame-src 'none'" in panel[native.PANEL]
     entry = _web._Entry()
     entry.feed(files["index.html"].decode())
     reachable = {ref[2:] for ref in entry.references if not ref.endswith(".js")}
@@ -166,6 +170,8 @@ def check_dock(archive, assets, handoffs):
                 "attachmentBytes": 4096,
                 "imageBytes": 1048576,
             }
+            if archive.name == _web.WORKBENCH.filename:
+                composer.update(maxImages=12, maxAttachments=12, totalAttachmentBytes=12 * 1048576)
             if handoffs:
                 composer.update(
                     targets=[target], handoffs=[{**incoming, "note": "private", "body": "private"}]
@@ -269,6 +275,11 @@ def check_dock(archive, assets, handoffs):
             invoke("openSession", sessionId="a")
             view = invoke("read")
             assert view["canSend"]
+            if archive.name == _web.WORKBENCH.filename:
+                assert view["composer"]["maxImages"] == 1
+                assert view["composer"]["maxAttachments"] == 8
+                assert view["composer"]["totalAttachmentBytes"] == 1048576 + 8 * 4096
+                assert "workbench" not in view
             message = {"sessionId": "a", "text": "test"}
             if handoffs:
                 assert view["composer"]["targets"] == [target]

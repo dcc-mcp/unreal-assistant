@@ -184,6 +184,24 @@ class LegacyAssistantTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Reserved"):
                 installer._panel_files({**fixture(), name: b"additional"})
 
+    def test_native_document_preserves_local_policy_without_workbench_frames(self):
+        page = installer._panel_files(fixture())[installer.PANEL].decode()
+        for directive in ("default-src 'none'", "script-src 'self'", "connect-src 'none'",
+                          "frame-src 'none'", "base-uri 'none'", "form-action 'none'",
+                          "object-src 'none'", "img-src 'self' data: blob:"):
+            self.assertIn(directive, page)
+        self.assertLess(page.index("Content-Security-Policy"), page.index("<script"))
+        self.assertNotIn("http://", page)
+        self.assertNotIn("unsafe-eval", page)
+
+    def test_same_version_rebuild_cannot_replace_the_ci_archive(self):
+        path = self.root / _web.WORKBENCH.filename
+        with path.open("xb") as stream:
+            stream.truncate(_web._LARGE[_web.WORKBENCH][0])
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            installer.stage(path, _web.WORKBENCH, self.root, self.runtime, self.output)
+        self.assertFalse(self.output.exists())
+
     def test_service_is_pinned_outside_the_web_root_and_checked_before_compiling(self):
         public = self.root / "unreal/plugin/Source/DccMcpUnreal/Public"
         public.mkdir(parents=True)

@@ -13,12 +13,13 @@ from weakref import ref
 
 from ._assets import dock_assets, trusted_fragment, verified_assets
 from ._editor import TITLE, instance_id, require_editor_thread
-from ._web import FOCUS, resolve_dock_request
+from ._web import DEFERRED_RELEASES, resolve_dock_request
 
 _VIEW = "DccBuddyUnreal"
 _METHODS = ("assistant.ready", "assistant.submit", "assistant.collect")
 _CONSISTENCY_INTERVAL = 0.2
 _REFLECTION_BUDGET = 0.004
+_MIB = 1024 * 1024
 _handler_class = None
 _dock = None
 _opening = None
@@ -110,6 +111,29 @@ def _callback_class(unreal):
     return _handler_class
 
 
+def _dock_snapshot(snapshot, limit):
+    """Narrow the response before the SDK derives both UI and send permissions."""
+    # The pinned Unreal 5.5 CEF document enforces frame-src 'none'. A hint
+    # would select an unusable iframe and suppress the packaged conversation.
+    snapshot.pop("workbench", None)
+    composer = snapshot.get("composer")
+    if not isinstance(composer, dict) or limit >= 18 * _MIB:
+        return snapshot
+
+    # A 2 MiB envelope fits one 1 MiB image after Base64 and JSON. Older
+    # 64 KiB mailboxes also need room for text, metadata and the message.
+    image = _MIB if limit >= 2 * _MIB else 32 * 1024
+    total = image + 8 * 4096 if limit >= 2 * _MIB else image
+    for key, ceiling in (
+        ("imageBytes", image), ("maxAttachments", 8), ("maxImages", 1),
+        ("totalAttachmentBytes", total),
+    ):
+        if key in composer:
+            value = composer[key]
+            composer[key] = min(value, ceiling) if type(value) is int and value > 0 else 0
+    return snapshot
+
+
 def _make_bridge(library, server, pid, identity):
     from dcc_assistant_host.context import SourceContext
     from dcc_assistant_host.desktop import DesktopSession
@@ -123,18 +147,22 @@ def _make_bridge(library, server, pid, identity):
             dcc="unreal",
         )
 
-    class SmallMessageSession(DesktopSession):
-        def call(self, intent):
-            result = super().call(intent)
-            if intent["type"] == "read" and result.get("composer"):
-                # Older AuroraView builds reserve a 64 KiB envelope.
-                composer = result["composer"]
-                composer["imageBytes"] = min(composer.get("imageBytes", 32768), 32768)
+    # Resolve the native API once on the editor thread. Never call it from
+    # the SDK's transport worker, including during a progress refresh.
+    limit = getattr(library, "get_packaged_dock_message_limit", lambda: 0)()
+    if type(limit) is not int:
+        limit = 0
+
+    class DockSession(DesktopSession):
+        def _post(self, operation, payload, *args, **kwargs):
+            if operation == "workbenchInput":
+                raise ValueError("The packaged Unreal dock has no workbench frame")
+            result = super()._post(operation, payload, *args, **kwargs)
+            if operation == "getSnapshot" and isinstance(result, dict):
+                return _dock_snapshot(result, limit)
             return result
 
-    message_limit = getattr(library, "get_packaged_dock_message_limit", lambda: 0)
-    session = DesktopSession if message_limit() >= 2 * 1024 * 1024 else SmallMessageSession
-    transport = session(identity, "unreal")
+    transport = DockSession(identity, "unreal")
     try:
         return WebBridge(
             _FencedDocument(),
@@ -177,7 +205,7 @@ def show(archive, server, release=None):
     if library.is_packaged_dock_open(_VIEW):
         raise RuntimeError("Another plugin already owns the DCC Buddy dock")
 
-    if release == FOCUS:
+    if release in DEFERRED_RELEASES:
         _start_open(unreal, target)
         return
     files, stylesheets = verified_assets(archive, release)

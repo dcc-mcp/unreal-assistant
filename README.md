@@ -46,7 +46,7 @@ stage/
     unreal_assistant/
       resources/Content/Python/dcc_buddy_unreal.py
   unreal/
-    dcc-assistant-web-0.1.7.zip
+    dcc-assistant-web-0.1.8.zip
 ```
 
 The optional plugin hook is wheel package data. The installer can copy
@@ -93,7 +93,8 @@ The web version is independent of the plugin and Python distribution versions.
 
 | ZIP | SHA-256 |
 | --- | --- |
-| `dcc-assistant-web-0.1.7.zip` (acceptance candidate) | `e0e6b2c33a9afd1be4de3e3f3cd2180939fb0ac97b01d63f7a593f7025c50d2c` |
+| `dcc-assistant-web-0.1.8.zip` | `976abd481dcc66cc652efa49401c74e8172f28f460f4f34f392b7a000e924e30` |
+| `dcc-assistant-web-0.1.7.zip` | `e0e6b2c33a9afd1be4de3e3f3cd2180939fb0ac97b01d63f7a593f7025c50d2c` |
 | `dcc-assistant-web-0.1.6.zip` | `a2ac5e8b8977a4d7b725f7b0d23a842dea64330e5878e9e6d2276ee7c07ee3b1` |
 | `dcc-assistant-web-0.1.5.zip` | `359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b` |
 | `dcc-assistant-web-0.1.4.zip` | `8c592159d74a75b031f5ae426ba5d88dbab0b13b3945d411d580aaa486d3a937` |
@@ -107,16 +108,31 @@ only `host.js` and `assets/` on the packaged origin. See the
 [native build and offline checks](legacy/ue418/README.md#stage-and-build)
 for the per-member report and the real ZIP / SDK test.
 
-### Focused chat candidate
+### Focused chat and the Desktop workbench
 
-`WEB_RELEASE` selects the 0.1.7 candidate. Its ZIP has 19,899,875 bytes,
-112 entries and 21,816,988 expanded bytes. This is a local acceptance pin.
-Earlier releases remain selectable by filename. If the final web build
-changes, review the new digest and inventory in the SDK and Unreal,
-repeat the offline checks and rebuild the 4.18 module. Its manifest is
-compiled into the DLL. Replacing the ZIP alone cannot update a kit.
+`WEB_RELEASE` selects the exact [0.1.8 CI archive](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52506511721)
+from [PR #27](https://github.com/dcc-mcp/dcc-assistant/pull/27), commit
+`d79f0dee4a9ef60b0bf280c26c6a8830b7156e39`. Verify 19,907,723 bytes,
+112 entries, 21,843,167 expanded bytes and 105 public assets. Do not
+substitute a local rebuild with the same filename. Keep the installed SDK's
+matching pin and rebuild the 4.18 DLL against the same archive. Older builds
+including 0.1.7 retain their own exact pins.
 
-For 0.1.7, `show()` returns while one worker verifies the archive. Only
+Both hosts use the packaged conversation in this release. UE 5.5.4 ships
+Chromium 90 on Windows and the pinned AuroraView dock enforces
+`frame-src 'none'`. The adapter removes the optional workbench hint before
+SDK session admission and blocks workbench input. The UE 4.18 native
+companion has no verified Desktop frame binding. Its generated document
+keeps local scripts and styles, denies connections and disables frames.
+The original CI entry retains its loopback frame policy. Neither Unreal
+host grants native capabilities to another document.
+
+The 2 MiB Unreal transports allow at most one 1 MiB image in eight files.
+The earlier 64 KiB dock limits images to 32 KiB. Lower runtime quotas
+including zero still apply. The SDK's full multi-image budget requires
+an 18 MiB message envelope and explicit broker limits.
+
+For 0.1.7 and 0.1.8, `show()` returns while one worker verifies the archive. Only
 the editor thread creates reflected assets and opens the dock. The loop
 yields between files after 4 ms. A single property conversion or the final
 native mount can take longer. Repeated opens share the pending job. Closing,
@@ -154,7 +170,7 @@ transcription in the draft. Cancel discards it.
 For 0.1.3 and newer, stage a kit with the corresponding SDK source lock.
 The UE5 dock reads the installed release pin and verifies every file. Check
 the installed kit with `python -I -B tests/verify_motion_candidate.py <installed-current>`.
-For 0.1.7 this also checks the module graph, styles, flattened CEF document
+For 0.1.7 and 0.1.8 this also checks the module graph, styles, flattened CEF document
 and handoffs with the real SDK, a simulated dock and an in-memory transport.
 Add `--plugin <staged-native-plugin>` to check the compiled module and
 every manifest digest. A standalone plugin also needs its trusted

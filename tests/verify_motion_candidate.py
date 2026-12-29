@@ -101,13 +101,13 @@ def verify(directory, plugin=None, service_sha256=None):
     result = unittest.TextTestRunner().run(OfflineStaging())
     if not result.wasSuccessful():
         raise ValueError("Offline UE staging failed")
-    if published == _web.FOCUS or plugin is not None:
+    if published in _web.DEFERRED_RELEASES or plugin is not None:
         from verify_web_release import check_dock, check_graph, check_plugin
 
         checked, assets = check_graph(archive)
         if plugin is not None:
             check_plugin(plugin, archive, checked, service_sha256)
-        if published == _web.FOCUS:
+        if published in _web.DEFERRED_RELEASES:
             check_dock(archive, assets, handoffs=True)
     print(
         json.dumps(

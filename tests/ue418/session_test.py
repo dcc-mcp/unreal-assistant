@@ -693,6 +693,34 @@ def run(exe, env, no_listen=False):
     assert rows[3:-1] == [False] * len(invalid) and rows[-1] is None
     print("Local identity, generation, terminal close and strict intent/context checks passed.")
 
+    # A new Desktop can accept larger turns than the native 4.18 transport.
+    # Project the lower limits and reject forged requests before any POST.
+    quotas = {"maxImages": 12, "maxAttachments": 12, "totalAttachmentBytes": 12 * 1024 * 1024}
+    exact = len(text["data"].encode()) + len(base64.b64decode(image["data"]))
+    for patch, expected in [
+        ({}, (1, 8, 1048576 + 8 * 4096)),
+        ({"maxImages": 0}, (0, 8, 1048576 + 8 * 4096)),
+        ({"maxAttachments": 1}, (1, 1, 1048576 + 8 * 4096)),
+        ({"totalAttachmentBytes": exact - 1}, (1, 8, exact - 1)),
+        ({"maxImages": True, "maxAttachments": "8", "totalAttachmentBytes": -1}, (0, 0, 0)),
+    ]:
+        data = snapshot("a")
+        data["composer"].update({**quotas, **patch})
+        data["workbench"] = {"port": 9999}
+        current = Step("getSnapshot", data, {"sessionId": "a"})
+        context = CONTEXT if patch else {**CONTEXT, "attachments": [image, image]}
+        rows = case([boot, initial, opened, current, revoke],
+                    [*prefix, dispatch({**SEND, "context": context}), "close"])
+        assert "workbench" not in rows[2]
+        assert tuple(rows[2]["composer"][key] for key in quotas) == expected
+        assert rows[3] is False
+    data = snapshot("a")
+    data["composer"].update({**quotas, "totalAttachmentBytes": exact})
+    rows = case([boot, initial, opened, Step("getSnapshot", data, {"sessionId": "a"}), send(CONTEXT), revoke],
+                [*prefix, dispatch({**SEND, "context": CONTEXT}), "close"])
+    assert rows[3] is None
+    print("Native attachment ceilings, exact combined UTF-8/image size and frame isolation passed.")
+
     boundary = {**CONTEXT, "attachments": [
         {**image, "data": base64.b64encode(bytes(1048576)).decode()},
         {**text, "data": "界" * 1365 + "\x01"},
