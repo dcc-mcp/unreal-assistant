@@ -14,8 +14,8 @@ with patch.object(sys, "path", [str(ROOT / "src"), *sys.path]):
 
 class WebReleaseTests(unittest.TestCase):
     def test_exact_release_and_legacy_pair(self):
-        self.assertEqual(WEB_RELEASE.filename, "dcc-assistant-web-0.1.10.zip")
-        self.assertEqual(_web.RELEASE_VERSIONS[-3:], ("0.1.8", "0.1.9", "0.1.10"))
+        self.assertEqual(WEB_RELEASE.filename, "dcc-assistant-web-0.1.11.zip")
+        self.assertEqual(_web.RELEASE_VERSIONS[-4:], ("0.1.8", "0.1.9", "0.1.10", "0.1.11"))
         for version, expected in (
             ("0.1.0", "11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2"),
             ("0.1.1", "1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f"),
@@ -25,6 +25,7 @@ class WebReleaseTests(unittest.TestCase):
             ("0.1.8", "976abd481dcc66cc652efa49401c74e8172f28f460f4f34f392b7a000e924e30"),
             ("0.1.9", "9c428e08c660a0ed0952e525ff530ca19ea87f9d583ca8ff61232651e645c6fe"),
             ("0.1.10", "c417708a7f2c1d30cb59cce274f2eb8d07c454e9d4ba8a3eb2eec379868fa241"),
+            ("0.1.11", "4ba4a5cc1c541926db4e7aa1d2cbd92a4133796758f3921d9fc2af4d03cb88e0"),
             ("0.1.5", "359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b"),
             ("0.1.4", "8c592159d74a75b031f5ae426ba5d88dbab0b13b3945d411d580aaa486d3a937"),
         ):
@@ -45,7 +46,9 @@ class WebReleaseTests(unittest.TestCase):
         self.assertEqual(_web._LARGE[_web.WORKBENCH], (19_907_723, 112, 21_843_167))
         self.assertEqual(_web._LARGE[_web.RECONNECT], (19_908_080, 112, 21_844_254))
         self.assertEqual(_web._LARGE[_web.LINKS], (19_909_098, 112, 21_847_436))
-        self.assertIs(WEB_RELEASE, _web.LINKS)
+        self.assertEqual(_web._LARGE[_web.CURRENT], (19_909_893, 112, 21_849_197))
+        self.assertIs(WEB_RELEASE, _web.CURRENT)
+        self.assertIn(_web.CURRENT, _web.DEFERRED_RELEASES)
         self.assertIn(_web.LINKS, _web.DEFERRED_RELEASES)
         self.assertIn(_web.RECONNECT, _web.DEFERRED_RELEASES)
         self.assertIn(_web.WORKBENCH, _web.DEFERRED_RELEASES)
@@ -53,6 +56,7 @@ class WebReleaseTests(unittest.TestCase):
         for release, digest in (
             (_web.RECONNECT, "f5452708da5ac0e14c14580825e73e1cec76cc2a204ac9821575aaaa269a2c8f"),
             (_web.LINKS, "7b312be8b5e04edbb077f9b17563ad21e085fe0a0bd82f24beb3aadf6e6365f6"),
+            (_web.CURRENT, "ff1674185db0e354cb1505e0c8f8b9eb658e790596f39df8f57918f88bf67bbd"),
         ):
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 web_release(release.filename, release._replace(sha256=digest))

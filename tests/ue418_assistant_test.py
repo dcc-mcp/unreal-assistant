@@ -200,7 +200,7 @@ class LegacyAssistantTests(unittest.TestCase):
         self.assertNotIn("unsafe-eval", page)
 
     def test_same_version_rebuild_cannot_replace_the_ci_archive(self):
-        for release in (_web.WORKBENCH, _web.RECONNECT, _web.LINKS):
+        for release in (_web.WORKBENCH, _web.RECONNECT, _web.LINKS, _web.CURRENT):
             with self.subTest(version=release.version):
                 path = self.root / release.filename
                 with path.open("xb") as stream:
