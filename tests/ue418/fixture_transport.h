@@ -20,14 +20,14 @@ public:
 
     bool Bind(const FRegistration& Owner, bool* Missing = nullptr)
     {
-        if (Missing) *Missing = false;
+        if (Missing) *Missing = Offline();
         Bound = Owner;
         return Current(Owner);
     }
 
     bool Current(const FRegistration& Owner) const
     {
-        return Bound.Matches(Owner) && Owner.IsLocal(GetCurrentProcessId());
+        return !Offline() && Bound.Matches(Owner) && Owner.IsLocal(GetCurrentProcessId());
     }
 
     bool Post(const FRegistration& Owner, const std::atomic<bool>& Cancelled,
@@ -37,10 +37,16 @@ public:
         std::cout << '@' << Grant << '\t' << TimeoutMs << '\t' << Request << std::endl;
         if (!(std::cin >> Reply.Status) || std::cin.get() != '\t'
             || !std::getline(std::cin, Reply.Body)) return false;
+        Reply.CannotConnect = Reply.Status == 0; // Pipe-only connection refusal.
         return Reply.Body.size() <= Limit && (Reply.Status == 200 || Reply.Status == 409);
     }
 
 private:
+    static bool Offline()
+    {
+        return GetEnvironmentVariableW(L"AV_TEST_MISSING_BROKER", nullptr, 0) != 0;
+    }
+
     FRegistration Bound;
 };
 }

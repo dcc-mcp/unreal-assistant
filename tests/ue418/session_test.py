@@ -634,6 +634,20 @@ def run(exe, env, no_listen=False):
     selected = Step("getSnapshot", snapshot("a"), {"sessionId": "a"})
     revoke = Step("revoke", {"state": "revoked"})
     if no_listen:
+        # Exercise the actual session and first-read gate without a listening
+        # socket, external process activation or a grant supplied by a user.
+        rows = case([boot, initial, revoke], [
+            "fixture.offline", dispatch(SEND), "wake.count", READ, READ, "wake.count",
+            "fixture.online", READ, "wake.count", "close",
+        ])
+        assert rows[:7] == [None, False, 0, False, False, 1, None]
+        assert rows[7]["connected"] and rows[8] == 1
+        rows = case([boot, initial], [READ, "fixture.offline", READ, READ, "wake.count"])
+        assert rows[0]["connected"] and rows[1:] == [None, False, False, 0]
+        for status in (0, 401, 403, 409, 503):
+            rows = case([Step("bootstrap", status=status)], [READ, "wake.count"])
+            assert rows == [False, int(status == 0)], (status, rows)
+        print("Offline first read, reconnect, refusal, denial, no write replay and user exit passed.")
         handoff_cases(case, boot, initial, opened, selected, revoke)
         return
 

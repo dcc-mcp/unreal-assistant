@@ -9,7 +9,7 @@ This companion is for the Windows 64-bit **Editor**. It opens an owned, resizabl
 - A matching AuroraView source checkout and Win64 Release build of `auroraview_ffi.dll` with the fixed asset capability. Install WebView2 separately. The staging probe verifies the feature before accepting the DLL.
 - Python 3.11+ on the **build** machine and the complete source checkout. Use
   the [versioned ZIP table](../../README.md#reviewed-web-releases) for the
-  exact build. Staging the pinned 0.1.8 CI archive requires no installed
+  exact build. Staging the pinned 0.1.9 CI archive requires no installed
   Python SDK. The 0.1.1 handoff build remains available.
 - For the separate [local motion candidate](../../README.md#local-motion-candidate),
   use the matching SDK from a verified kit on the build machine. A trusted
@@ -104,8 +104,8 @@ approving it. Omitting the adapter source selects the disconnected diagnostic
 build.
 
 For focused chat, verify the raw archive with
-`python -I -B -S scripts/stage_ue418_assistant.py <archive> --release 0.1.8 --verify-release`.
-Stage the native-owner build with the same `--release 0.1.8` and
+`python -I -B -S scripts/stage_ue418_assistant.py <archive> --release 0.1.9 --verify-release`.
+Stage the native-owner build with the same `--release 0.1.9` and
 `--dcc-mcp-unreal-root`. All six bindings stay scoped to the local registration.
 After any web change, relink the module and check it against a kit with the
 same pin using
@@ -154,7 +154,8 @@ python -I -B -S tests/verify_web_release.py $archive --sdk-wheel $sdk --sdk-sha2
 Use a trusted handoff-capable SDK wheel and its SHA-256 for `$sdk` and
 `$sdkSha`. Omit the service digest in the last test for a Desktop-only build.
 The mock ABI test verifies the exact fixed resource list without creating a
-renderer. The session test runs the native handoff cases through pipes with
+renderer. The session test runs first-read recovery, refusal, denial,
+explicit exit, write isolation and native handoff cases through pipes with
 no WinHTTP or TCP listener. Omitting `--no-listen` runs the separate loopback
 transport tests. The final test checks original ZIP bytes, generated entries,
 the compiled file hashes and the UE5 SDK contract. None of these checks

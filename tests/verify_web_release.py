@@ -25,6 +25,7 @@ with patch.object(sys, "path", [str(ROOT / "scripts"), str(ROOT / "tests/python"
     from unreal_assistant import _assets, _web
 
 ORIGIN = "https://assets.invalid/owned/"
+WORKBENCH_VERSIONS = ("0.1.8", "0.1.9")
 
 
 def check_graph(archive):
@@ -44,7 +45,7 @@ def check_graph(archive):
     assert b"from './host.js'" in panel[native.BRIDGE]
     assert b"connect-src 'none'" in files["index.html"]
     assert b"base-uri 'none'" in files["index.html"]
-    if pin == _web.WORKBENCH:
+    if pin.version in WORKBENCH_VERSIONS:
         assert len(assets) == 105 and len(files) == 112
         assert b"frame-src http://127.0.0.1:*;" in files["index.html"]
         assert b"frame-src 'none'" in panel[native.PANEL]
@@ -134,6 +135,7 @@ def check_dock(archive, assets, handoffs):
     """Use the SDK's real WebBridge and DesktopSession with a simulated broker."""
     from dcc_assistant_host import desktop
 
+    with_workbench = assistant.web_release(archive).version in WORKBENCH_VERSIONS
     server = SimpleNamespace(instance_id=str(uuid4()), is_running=True, pid=os.getpid())
     local = {"dccType": "unreal", "instanceId": server.instance_id, "pid": server.pid}
     peer = {"dccType": "maya", "instanceId": str(uuid4()), "pid": server.pid + 1}
@@ -170,7 +172,7 @@ def check_dock(archive, assets, handoffs):
                 "attachmentBytes": 4096,
                 "imageBytes": 1048576,
             }
-            if archive.name == _web.WORKBENCH.filename:
+            if with_workbench:
                 composer.update(maxImages=12, maxAttachments=12, totalAttachmentBytes=12 * 1048576)
             if handoffs:
                 composer.update(
@@ -275,7 +277,7 @@ def check_dock(archive, assets, handoffs):
             invoke("openSession", sessionId="a")
             view = invoke("read")
             assert view["canSend"]
-            if archive.name == _web.WORKBENCH.filename:
+            if with_workbench:
                 assert view["composer"]["maxImages"] == 1
                 assert view["composer"]["maxAttachments"] == 8
                 assert view["composer"]["totalAttachmentBytes"] == 1048576 + 8 * 4096

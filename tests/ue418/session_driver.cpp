@@ -17,6 +17,7 @@ int main(int argc, char** argv)
     const FRegistration Owner = {{{0x00ab00cd, 0x00014234, 0x8abc0123, 0x456789ef}},
         GetCurrentProcessId(), 7};
     int WakeCount = 0;
+    SetEnvironmentVariableW(L"AV_TEST_MISSING_BROKER", nullptr);
     FPanelSession Client([&](const FRegistration& Bound)
     {
         // Record only the signal. This driver has no Desktop launch code.
@@ -28,6 +29,12 @@ int main(int argc, char** argv)
     std::string Line;
     while (std::getline(Script, Line))
     {
+        if (Line == "fixture.offline" || Line == "fixture.online")
+        {
+            SetEnvironmentVariableW(L"AV_TEST_MISSING_BROKER", Line == "fixture.offline" ? L"1" : nullptr);
+            std::puts("null");
+            continue;
+        }
         if (Line == "wake.count")
         {
             std::printf("%d\n", WakeCount);

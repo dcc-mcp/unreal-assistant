@@ -46,7 +46,7 @@ stage/
     unreal_assistant/
       resources/Content/Python/dcc_buddy_unreal.py
   unreal/
-    dcc-assistant-web-0.1.8.zip
+    dcc-assistant-web-0.1.9.zip
 ```
 
 The optional plugin hook is wheel package data. The installer can copy
@@ -93,6 +93,7 @@ The web version is independent of the plugin and Python distribution versions.
 
 | ZIP | SHA-256 |
 | --- | --- |
+| `dcc-assistant-web-0.1.9.zip` | `9c428e08c660a0ed0952e525ff530ca19ea87f9d583ca8ff61232651e645c6fe` |
 | `dcc-assistant-web-0.1.8.zip` | `976abd481dcc66cc652efa49401c74e8172f28f460f4f34f392b7a000e924e30` |
 | `dcc-assistant-web-0.1.7.zip` | `e0e6b2c33a9afd1be4de3e3f3cd2180939fb0ac97b01d63f7a593f7025c50d2c` |
 | `dcc-assistant-web-0.1.6.zip` | `a2ac5e8b8977a4d7b725f7b0d23a842dea64330e5878e9e6d2276ee7c07ee3b1` |
@@ -110,13 +111,22 @@ for the per-member report and the real ZIP / SDK test.
 
 ### Focused chat and the Desktop workbench
 
-`WEB_RELEASE` selects the exact [0.1.8 CI archive](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52506511721)
-from [PR #27](https://github.com/dcc-mcp/dcc-assistant/pull/27), commit
-`d79f0dee4a9ef60b0bf280c26c6a8830b7156e39`. Verify 19,907,723 bytes,
-112 entries, 21,843,167 expanded bytes and 105 public assets. Do not
+`WEB_RELEASE` selects the exact [0.1.9 CI archive](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52538812930)
+from [PR #29](https://github.com/dcc-mcp/dcc-assistant/pull/29), commit
+`6051ebb1a6acea158c788ea6629caa56cb124169`, review merge
+`2315dc7b2240db22cf7f993677d3b51e897afccb`. Verify 19,908,080 bytes,
+112 entries, 21,844,254 expanded bytes and 105 public assets. Do not
 substitute a local rebuild with the same filename. Keep the installed SDK's
 matching pin and rebuild the 4.18 DLL against the same archive. Older builds
-including 0.1.7 retain their own exact pins.
+including [0.1.8](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52506511721)
+retain their own exact pins and require matching SDK installations.
+
+The initial reconnect in 0.1.9 uses the existing transport. To test a cold
+Desktop from a full UE5 kit, set `DCC_BUDDY_LAUNCH_DESKTOP=1` for that
+editor process only and open the panel explicitly. The shared SDK handles
+the verified protocol request on its worker. The native UE4 companion has
+its own [first-read activation](legacy/ue418/README.md#ownership-and-performance).
+No launch hint grants access or replays a pending write.
 
 Both hosts use the packaged conversation in this release. UE 5.5.4 ships
 Chromium 90 on Windows and the pinned AuroraView dock enforces
@@ -132,7 +142,7 @@ The earlier 64 KiB dock limits images to 32 KiB. Lower runtime quotas
 including zero still apply. The SDK's full multi-image budget requires
 an 18 MiB message envelope and explicit broker limits.
 
-For 0.1.7 and 0.1.8, `show()` returns while one worker verifies the archive. Only
+For 0.1.7 through 0.1.9, `show()` returns while one worker verifies the archive. Only
 the editor thread creates reflected assets and opens the dock. The loop
 yields between files after 4 ms. A single property conversion or the final
 native mount can take longer. Repeated opens share the pending job. Closing,
@@ -170,7 +180,7 @@ transcription in the draft. Cancel discards it.
 For 0.1.3 and newer, stage a kit with the corresponding SDK source lock.
 The UE5 dock reads the installed release pin and verifies every file. Check
 the installed kit with `python -I -B tests/verify_motion_candidate.py <installed-current>`.
-For 0.1.7 and 0.1.8 this also checks the module graph, styles, flattened CEF document
+For 0.1.7 through 0.1.9 this also checks the module graph, styles, flattened CEF document
 and handoffs with the real SDK, a simulated dock and an in-memory transport.
 Add `--plugin <staged-native-plugin>` to check the compiled module and
 every manifest digest. A standalone plugin also needs its trusted

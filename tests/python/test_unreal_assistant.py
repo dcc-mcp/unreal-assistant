@@ -477,7 +477,7 @@ class EditorTests(unittest.TestCase):
         self.library.open_packaged_dock.assert_not_called()
 
     def prepare_focus(self, verify):
-        self.enterContext(patch.object(_dock, "resolve_dock_request", return_value=_web.WORKBENCH))
+        self.enterContext(patch.object(_dock, "resolve_dock_request", return_value=_web.WEB_RELEASE))
         self.enterContext(patch.object(_dock, "verified_assets", side_effect=verify))
         assistant.show(self.archive, self.server)
         self.assertIsNotNone(_dock._opening)

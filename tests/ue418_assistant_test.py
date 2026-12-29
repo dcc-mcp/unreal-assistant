@@ -196,12 +196,14 @@ class LegacyAssistantTests(unittest.TestCase):
         self.assertNotIn("unsafe-eval", page)
 
     def test_same_version_rebuild_cannot_replace_the_ci_archive(self):
-        path = self.root / _web.WORKBENCH.filename
-        with path.open("xb") as stream:
-            stream.truncate(_web._LARGE[_web.WORKBENCH][0])
-        with self.assertRaisesRegex(ValueError, "SHA-256"):
-            installer.stage(path, _web.WORKBENCH, self.root, self.runtime, self.output)
-        self.assertFalse(self.output.exists())
+        for release in (_web.WORKBENCH, _web.RECONNECT):
+            with self.subTest(version=release.version):
+                path = self.root / release.filename
+                with path.open("xb") as stream:
+                    stream.truncate(_web._LARGE[release][0])
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    installer.stage(path, release, self.root, self.runtime, self.output)
+                self.assertFalse(self.output.exists())
 
     def test_service_is_pinned_outside_the_web_root_and_checked_before_compiling(self):
         public = self.root / "unreal/plugin/Source/DccMcpUnreal/Public"
