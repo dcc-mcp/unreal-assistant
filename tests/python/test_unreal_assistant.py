@@ -6,6 +6,7 @@ import os
 import runpy
 import sys
 import tempfile
+import threading
 import unittest
 import warnings
 import zipfile
@@ -82,6 +83,7 @@ def fake_unreal():
         AuroraViewDockAsset=Asset,
         ToolMenuEntryScript=MenuEntry,
         ToolMenus=Mock(),
+        log_error=Mock(),
         register_slate_post_tick_callback=Mock(return_value=0),
         unregister_slate_post_tick_callback=Mock(),
     )
@@ -176,6 +178,21 @@ class EditorTests(unittest.TestCase):
         self.library.close_packaged_dock.assert_called_once_with(view)
         self.ue.unregister_slate_post_tick_callback.assert_called_once_with(0)
         bridge.close.assert_called_once()
+
+    def test_cef_document_flattening_preserves_the_exact_sdk_script(self):
+        from unreal_assistant._assets import trusted_fragment
+
+        source = ("// Boot once\r\n(async () => {\n"
+                  'const note = "本地 </script><script> text";\n'
+                  "await import('./host.js');\n})();")
+        bridge = Mock()
+        bridge.bootstrap_script.return_value = source
+        html = trusted_fragment(bridge, ["assets/local.css"]).replace("\r", "").replace("\n", "")
+        self.assertEqual(html.count("</script>"), 1)
+        self.assertNotIn("eval(", html)
+        self.assertIn("document.head.appendChild(boot)", html)
+        restored, _ = json.JSONDecoder().raw_decode(html.split("boot.textContent=", 1)[1])
+        self.assertEqual(restored, source)
 
     def test_invalid_identity_or_foreign_pid_never_opens(self):
         for value in (None, "", "bad", str(uuid4())[:8], uuid4().hex, str(UUID(int=0))):
@@ -276,9 +293,8 @@ class EditorTests(unittest.TestCase):
         self.library.open_packaged_dock.assert_not_called()
 
     def test_failed_open_or_tick_registration_releases_resources_and_allows_retry(self):
-        with patch.object(self.library, "open_packaged_dock", return_value=None):
-            with self.assertRaises(RuntimeError):
-                self.show()
+        with patch.object(self.library, "open_packaged_dock", return_value=None), self.assertRaises(RuntimeError):
+            self.show()
         self.bridges[0].close.assert_called_once()
         self.ue.register_slate_post_tick_callback.side_effect = RuntimeError("Slate unavailable")
         with self.assertRaisesRegex(RuntimeError, "Slate"):
@@ -428,6 +444,106 @@ class EditorTests(unittest.TestCase):
                 ):
                     worker.submit(action).result()
         self.menus.register.assert_not_called()
+        self.library.open_packaged_dock.assert_not_called()
+
+    def prepare_focus(self, verify):
+        self.enterContext(patch.object(_dock, "resolve_dock_request", return_value=_web.FOCUS))
+        self.enterContext(patch.object(_dock, "verified_assets", side_effect=verify))
+        assistant.show(self.archive, self.server)
+        self.assertIsNotNone(_dock._opening)
+        self.assertFalse(self.bridges)
+        return _dock._opening, self.ue.register_slate_post_tick_callback.call_args.args[0]
+
+    def test_focus_verifies_off_thread_and_reflects_across_editor_ticks(self):
+        workers = []
+        reflected = []
+        files = {"host.js": b"module", "assets/local.css": b"css"}
+
+        def verify(path, release):
+            workers.append(threading.current_thread())
+            return files, ["assets/local.css"]
+
+        class EditorAsset(Asset):
+            def set_editor_property(self, name, value):
+                reflected.append(threading.current_thread())
+                super().set_editor_property(name, value)
+
+        self.ue.AuroraViewDockAsset = EditorAsset
+        pending, tick = self.prepare_focus(verify)
+        assistant.show(self.archive, self.server)
+        self.assertIs(_dock._opening, pending)
+        pending.verified.result(timeout=5)
+        self.assertEqual(len(workers), 1)
+        self.assertIsNot(workers[0], threading.main_thread())
+        self.assertFalse(reflected)
+        with patch.object(_dock.time, "perf_counter", side_effect=[0.0, 1.0]):
+            tick(0.016)
+        self.assertEqual(len(pending.assets), 1)
+        self.library.open_packaged_dock.assert_not_called()
+        tick(0.016)
+        tick(0.016)
+        self.library.open_packaged_dock.assert_called_once()
+        self.assertTrue(all(t is threading.main_thread() for t in reflected))
+        mounted = self.library.open_packaged_dock.call_args.args[3]
+        for asset in mounted:
+            self.assertIs(asset.bytes, files[asset.relative_path])
+        self.assertIsNone(_dock._opening)
+        assistant.unregister()
+        self.assertIsNone(_dock._worker)
+        self.assertEqual(self.ue.unregister_slate_post_tick_callback.call_count, 2)
+
+    def test_late_focus_result_cannot_revive_a_closed_or_replaced_owner(self):
+        gate = threading.Event()
+        started = threading.Event()
+
+        def verify(path, release):
+            started.set()
+            gate.wait(5)
+            return {"host.js": b"module"}, []
+
+        pending, tick = self.prepare_focus(verify)
+        try:
+            self.assertTrue(started.wait(5))
+            tick(0.016)
+            assistant.close()
+            self.assertIsNone(_dock._opening)
+        finally:
+            gate.set()
+        pending.verified.result(timeout=5)
+        assistant.show(self.archive, self.server)
+        replacement = _dock._opening
+        tick(0.016)
+        self.assertIs(_dock._opening, replacement)
+        replacement.verified.result(timeout=5)
+        self.server.instance_id = str(uuid4())
+        self.ue.register_slate_post_tick_callback.call_args.args[0](0.016)
+        self.assertIsNone(_dock._opening)
+        self.assertFalse(self.bridges)
+        self.library.open_packaged_dock.assert_not_called()
+
+    def test_focus_error_or_foreign_dock_never_gets_a_bridge(self):
+        pending, tick = self.prepare_focus(ValueError("private path"))
+        with self.assertRaises(ValueError):
+            pending.verified.result(timeout=5)
+        tick(0.016)
+        self.assertIsNone(_dock._opening)
+        self.ue.log_error.assert_called_once()
+        self.assertNotIn("private path", str(self.ue.log_error.call_args))
+        pending, tick = self.prepare_focus(lambda *_: ({"host.js": b"module"}, []))
+        pending.verified.result(timeout=5)
+        self.library.is_packaged_dock_open.return_value = True
+        tick(0.016)
+        self.assertFalse(self.bridges)
+        self.library.close_packaged_dock.assert_not_called()
+        self.library.open_packaged_dock.assert_not_called()
+
+    def test_shutdown_during_asset_callback_removal_cannot_mount_late(self):
+        pending, tick = self.prepare_focus(lambda *_: ({"host.js": b"module"}, []))
+        pending.verified.result(timeout=5)
+        self.ue.unregister_slate_post_tick_callback.side_effect = lambda _handle: assistant.unregister()
+        tick(0.016)
+        self.assertIsNone(_dock._opening)
+        self.assertFalse(self.bridges)
         self.library.open_packaged_dock.assert_not_called()
 
     def test_slate_consistency_checks_are_first_immediate_then_at_most_5hz(self):

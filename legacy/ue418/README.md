@@ -8,8 +8,9 @@ This companion is for the Windows 64-bit **Editor**. It opens an owned, resizabl
 - A compatible [DCC-MCP Unreal](https://github.com/dcc-mcp/dcc-mcp-unreal/pull/310) editor plugin with `IDccMcpUnrealIdentity418.h`, plus a launcher with native skill discovery. The launcher must own the registered server directly or as its immediate child.
 - A matching AuroraView source checkout and Win64 Release build of `auroraview_ffi.dll` with the fixed asset capability. Install WebView2 separately. The staging probe verifies the feature before accepting the DLL.
 - Python 3.11+ on the **build** machine and the complete source checkout. Use
-  `dcc-assistant-web-0.1.1.zip` for handoffs. The [reviewed ZIP table](../../README.md#reviewed-web-releases)
-  also retains 0.1.0. Staging those releases requires no installed Python SDK.
+  the [versioned ZIP table](../../README.md#reviewed-web-releases) for the
+  exact build. Staging the 0.1.7 focused chat candidate requires no installed
+  Python SDK. The 0.1.1 handoff build remains available.
 - For the separate [local motion candidate](../../README.md#local-motion-candidate),
   use the matching SDK from a verified kit on the build machine. A trusted
   builder calls `stage(archive, bundle.PIN, ...)` with the actual SDK pin.
@@ -101,6 +102,14 @@ exact runtime, optional service and asset hashes into the module. Rebuild
 after changing any input. Passing only a ZIP reports its structure without
 approving it. Omitting the adapter source selects the disconnected diagnostic
 build.
+
+For focused chat, verify the raw archive with
+`python -I -B -S scripts/stage_ue418_assistant.py <archive> --release 0.1.7 --verify-release`.
+Stage the native-owner build with the same `--release 0.1.7` and
+`--dcc-mcp-unreal-root`. All six bindings stay scoped to the local registration.
+After any web change, relink the module and check it against a kit with the
+same pin using
+`python -I -B -S tests/verify_motion_candidate.py <installed-current> --plugin <plugin>`.
 
 ## Install in an isolated project
 

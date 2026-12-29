@@ -64,7 +64,8 @@ import sys
 sys.path.insert(0, 'stage')
 import unreal_assistant as package
 assert package.__version__ == '0.1.0'
-assert package.WEB_RELEASE.version == '0.1.1'
+assert package.WEB_RELEASE.version == '0.1.7'
+assert package.web_release('dcc-assistant-web-0.1.1.zip').version == '0.1.1'
 assert package.web_release('dcc-assistant-web-0.1.0.zip').version == '0.1.0'
 assert importlib.metadata.requires('unreal-assistant') == ['dcc-assistant-host==0.1.0']
 hook = importlib.resources.files(package) / 'resources/Content/Python/dcc_buddy_unreal.py'
@@ -81,6 +82,7 @@ for name in ('unreal', 'dcc_mcp_unreal', 'dcc_assistant_host', 'auroraview', 'Py
         result = subprocess.run(
             [sys.executable, "-B", "-I", *args],
             cwd=directory,
+            check=False,
             capture_output=True,
             text=True,
             timeout=90,

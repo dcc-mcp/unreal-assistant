@@ -46,7 +46,7 @@ stage/
     unreal_assistant/
       resources/Content/Python/dcc_buddy_unreal.py
   unreal/
-    dcc-assistant-web-0.1.1.zip
+    dcc-assistant-web-0.1.7.zip
 ```
 
 The optional plugin hook is wheel package data. The installer can copy
@@ -80,9 +80,10 @@ Choose **Tools → DCC Buddy** or call `unreal_assistant.show(archive, server)`
 directly. Pass the live server object, not a URL, a gateway row or a shortened
 ID. Both `show(archive, server, release=None)` and
 `register_menu(archive, get_server, release=None)` select the exact reviewed
-ZIP by filename. An explicit SDK `Release` must match that filename and
-digest. Keep the archive named as published. A previous installation can
-pass its original 0.1.0 path directly. Nothing is downloaded or selected
+ZIP by filename. For large archives omit the release argument or pass the
+installed SDK's own `bundle.PIN` object. Keep the original archive name.
+A previous installation can pass its original 0.1.0 path directly.
+Nothing is downloaded or selected
 from another installation.
 
 ## Reviewed web releases
@@ -92,6 +93,7 @@ The web version is independent of the plugin and Python distribution versions.
 
 | ZIP | SHA-256 |
 | --- | --- |
+| `dcc-assistant-web-0.1.7.zip` (acceptance candidate) | `e0e6b2c33a9afd1be4de3e3f3cd2180939fb0ac97b01d63f7a593f7025c50d2c` |
 | `dcc-assistant-web-0.1.6.zip` | `a2ac5e8b8977a4d7b725f7b0d23a842dea64330e5878e9e6d2276ee7c07ee3b1` |
 | `dcc-assistant-web-0.1.5.zip` | `359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b` |
 | `dcc-assistant-web-0.1.4.zip` | `8c592159d74a75b031f5ae426ba5d88dbab0b13b3945d411d580aaa486d3a937` |
@@ -104,6 +106,27 @@ required legal files, local module entry and stylesheets. The dock serves
 only `host.js` and `assets/` on the packaged origin. See the
 [native build and offline checks](legacy/ue418/README.md#stage-and-build)
 for the per-member report and the real ZIP / SDK test.
+
+### Focused chat candidate
+
+`WEB_RELEASE` selects the 0.1.7 candidate. Its ZIP has 19,899,875 bytes,
+112 entries and 21,816,988 expanded bytes. This is a local acceptance pin.
+Earlier releases remain selectable by filename. If the final web build
+changes, review the new digest and inventory in the SDK and Unreal,
+repeat the offline checks and rebuild the 4.18 module. Its manifest is
+compiled into the DLL. Replacing the ZIP alone cannot update a kit.
+
+For 0.1.7, `show()` returns while one worker verifies the archive. Only
+the editor thread creates reflected assets and opens the dock. The loop
+yields between files after 4 ms. A single property conversion or the final
+native mount can take longer. Repeated opens share the pending job. Closing,
+unregistering or losing the owner discards late results. The handler is
+created only after verification and an ownership check.
+
+UE 5.5's CEF document can lose line endings during loading. The dock keeps
+the SDK bootstrap as an escaped string until the local bridge is ready,
+then restores the original source in a script element. The 4.18 companion
+continues to use its own fixed WebView2 entry.
 
 ### Shared conversation and local input
 
@@ -131,6 +154,11 @@ transcription in the draft. Cancel discards it.
 For 0.1.3 and newer, stage a kit with the corresponding SDK source lock.
 The UE5 dock reads the installed release pin and verifies every file. Check
 the installed kit with `python -I -B tests/verify_motion_candidate.py <installed-current>`.
+For 0.1.7 this also checks the module graph, styles, flattened CEF document
+and handoffs with the real SDK, a simulated dock and an in-memory transport.
+Add `--plugin <staged-native-plugin>` to check the compiled module and
+every manifest digest. A standalone plugin also needs its trusted
+`--service-sha256`.
 The UE4.18 builder verifies the reviewed ZIP before compiling its own
 asset table. Use `--verify-release` on its own to inspect that table offline.
 

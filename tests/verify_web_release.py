@@ -29,7 +29,7 @@ ORIGIN = "https://assets.invalid/owned/"
 
 def check_graph(archive):
     """Check the known Vite module graph separately from the trust decision."""
-    pin = assistant.web_release(archive)
+    pin = _web.dock_release(archive)
     digest, files, css = _web.read_archive(archive, pin)
     with zipfile.ZipFile(archive) as package:
         assert package.testzip() is None and len(files) == len(package.infolist())
@@ -46,8 +46,9 @@ def check_graph(archive):
     assert b"base-uri 'none'" in files["index.html"]
     entry = _web._Entry()
     entry.feed(files["index.html"].decode())
-    reachable = set(css)
-    modules = [ref[2:] for ref in entry.modules]
+    reachable = {ref[2:] for ref in entry.references if not ref.endswith(".js")}
+    # The native document loads host.js independently of the standalone entry.
+    modules = ["host.js", *(ref[2:] for ref in entry.modules)]
     while modules:
         name = modules.pop()
         if name in reachable:
@@ -67,9 +68,19 @@ def check_graph(archive):
             resolved = urljoin(base, spec)
             assert resolved.startswith(ORIGIN) and resolved[len(ORIGIN) :] in assets, (name, spec)
             modules.append(resolved[len(ORIGIN) :])
-    assert reachable == set(assets), set(assets) - reachable
+        for spec in re.findall(r"""new URL\(["']([^"']+)["'],\s*import\.meta\.url\)""", code):
+            resolved = urljoin(ORIGIN + name, spec)
+            assert resolved.startswith(ORIGIN) and resolved[len(ORIGIN) :] in assets, (name, spec)
+            reachable.add(resolved[len(ORIGIN) :])
     for name in css:
-        assert not re.search(rb"@import\b|url\s*\(", assets[name], re.I)
+        style = assets[name].decode()
+        assert not re.search(r"@import\b", style, re.IGNORECASE)
+        for raw in re.findall(r"url\s*\(([^)]+)\)", style, re.IGNORECASE):
+            spec = raw.strip().strip("\"'")
+            resolved = urljoin(ORIGIN + name, spec)
+            assert spec.startswith("./") and resolved[len(ORIGIN) :] in assets, (name, spec)
+            reachable.add(resolved[len(ORIGIN) :])
+    assert reachable == set(assets), reachable.symmetric_difference(assets)
     if pin.version == "0.1.1":
         code = next(v for k, v in assets.items() if k.startswith("assets/host-"))
         for field in (b"handoffId", b"handoffTargetId", b"lastHandoff", b"contextId", b"recordId"):
@@ -126,7 +137,7 @@ def check_dock(archive, assets, handoffs):
     target = dict(peer, **label, id=str(uuid4()))
     received, delivered = str(uuid4()), str(uuid4())
     digest = "b4" * 32
-    origin = dict(kind="handoff", clientId=peer["instanceId"], contextId="other", recordId=received)
+    origin = {"kind": "handoff", "clientId": peer["instanceId"], "contextId": "other", "recordId": received}
     incoming = dict(label, **origin, id=received, note="", sha256=digest, source=peer, target=local)
     last = dict(
         label,
@@ -216,12 +227,22 @@ def check_dock(archive, assets, handoffs):
             assistant.show(archive, server)
             assistant.show(archive, server)
             opened = unreal.AuroraViewDockLibrary.open_packaged_dock
+            deadline = time.monotonic() + 10
+            while not opened.called and time.monotonic() < deadline:
+                unreal.register_slate_post_tick_callback.call_args.args[0](0.016)
+                if unreal.log_error.called:
+                    raise AssertionError("Unreal rejected the verified panel")
+                time.sleep(0.002)
             opened.assert_called_once()
             _, fragment, _, mounted, methods, handler = opened.call_args.args
             assert {item.relative_path: bytes(item.bytes) for item in mounted} == assets
             assert methods == ["assistant.ready", "assistant.submit", "assistant.collect"]
             assert "window.auroraviewAssetBaseUrl" in fragment and server.instance_id in fragment
-            nonce = re.search(r'const nonce = "([a-f0-9]{64})"', fragment)[1]
+            # The CEF LoadString path removes line breaks from the HTML.
+            flat = fragment.replace("\r", "").replace("\n", "")
+            source, _ = json.JSONDecoder().raw_decode(flat.split("boot.textContent=", 1)[1])
+            assert "mountHostAssistant" in source and "\n" in source
+            nonce = re.search(r'const nonce = "([a-f0-9]{64})"', source)[1]
 
             def call(method, **args):
                 params = json.dumps(dict(args, nonce=nonce))
@@ -305,4 +326,4 @@ if __name__ == "__main__":
     files, assets = check_graph(args.archive)
     if args.plugin:
         check_plugin(args.plugin, args.archive, files, args.service_sha256)
-    check_dock(args.archive, assets, assistant.web_release(args.archive).version == "0.1.1")
+    check_dock(args.archive, assets, assistant.web_release(args.archive).version != "0.1.0")

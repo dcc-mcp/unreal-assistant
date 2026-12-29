@@ -19,7 +19,7 @@ class WebRelease(NamedTuple):
         return f"dcc-assistant-web-{self.version}.zip"
 
 
-WEB_RELEASE = WebRelease(
+HANDOFF = WebRelease(
     "0.1.1", "1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f"
 )
 _LEGACY = WebRelease("0.1.0", "11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2")
@@ -38,7 +38,12 @@ _PREFERENCES = WebRelease(
 LINKED = WebRelease(
     "0.1.6", "a2ac5e8b8977a4d7b725f7b0d23a842dea64330e5878e9e6d2276ee7c07ee3b1"
 )
+FOCUS = WebRelease(
+    "0.1.7", "e0e6b2c33a9afd1be4de3e3f3cd2180939fb0ac97b01d63f7a593f7025c50d2c"
+)
+WEB_RELEASE = FOCUS
 _LARGE = {
+    FOCUS: (19_899_875, 112, 21_816_988),
     _PREFERENCES: (19_658_046, 110, 20_731_011),
     LINKED: (19_887_579, 112, 21_773_274),
     UNIFIED: (19_657_328, 110, 20_729_031),
@@ -46,12 +51,13 @@ _LARGE = {
     WORKSPACE: (19_053_200, 110, 20_084_752),
 }
 _RELEASES = {
-    release.filename: release for release in (WEB_RELEASE, _LEGACY, *_LARGE)
+    release.filename: release for release in (HANDOFF, _LEGACY, *_LARGE)
     if release != _PREFERENCES
 }
+RELEASE_VERSIONS = tuple(sorted(pin.version for pin in _RELEASES.values()))
 MAX_ARCHIVE = 8 * 1024 * 1024
 _MAX_UNPACKED = 32 * 1024 * 1024
-_RESERVED = re.compile(r"(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\.|$)", re.I)
+_RESERVED = re.compile(r"(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\.|$)", re.IGNORECASE)
 _REQUIRED = {"index.html", "host.js", "LICENSE", "NOTICE", "legal/THIRD-PARTY-NOTICES.txt"}
 
 
@@ -112,8 +118,8 @@ def _require_entry(files):
     return entry_styles(files)
 
 
-def _installed_pin(archive, expected):
-    """Large runtime archives require the active SDK pin and its per-file inventory."""
+def _sdk_release(archive, expected):
+    """Resolve the active SDK release without accessing the archive on Slate."""
     try:
         from dcc_assistant_host import bundle, motion_archive
     except ImportError as exc:
@@ -127,16 +133,31 @@ def _installed_pin(archive, expected):
         size = _LARGE[pin][0]
     else:
         raise ValueError("Assistant archive size is too large for this SDK")
-    if archive.name != pin.filename or archive.stat().st_size != size:
+    if archive.name != pin.filename:
+        raise ValueError("Unexpected Assistant archive name or size")
+    return pin, size
+
+
+def _installed_pin(archive, expected):
+    pin, size = _sdk_release(archive, expected)
+    if archive.stat().st_size != size:
         raise ValueError("Unexpected Assistant archive name or size")
     return pin
+
+
+def resolve_dock_request(archive, expected=None):
+    """The focus worker checks size, digest and inventory before reflection."""
+    if archive.name == FOCUS.filename:
+        pin, _ = _sdk_release(archive, expected)
+        return pin
+    return dock_release(archive, expected)
 
 
 def dock_release(archive, expected=None):
     """The SDK launcher may omit the release when opening its own kit."""
     archive = Path(archive)
     web_release(archive)  # Reject unrecognized names before any filesystem access.
-    if archive.stat().st_size > MAX_ARCHIVE:
+    if archive.name == FOCUS.filename or archive.stat().st_size > MAX_ARCHIVE:
         return _installed_pin(archive, expected)
     return web_release(archive, expected)
 
@@ -195,12 +216,20 @@ def verify_release(archive, expected=None):
     return digest, files, styles
 
 
+def read_build_inputs(archive, release):
+    """Only the builder's own large pins can use the SDK-independent verifier."""
+    if any(release is pin for pin in _LARGE):
+        return verify_release(archive, release)
+    # An installed SDK pin must still pass that SDK's per-member checks.
+    return read_archive(archive, release)
+
+
 def read_archive(archive, release):
     """Hash and decompress the same bytes. A missing pin is for inspection only."""
     archive = Path(archive)
     if release is not None and archive.name != release.filename:
         raise ValueError("Unexpected Assistant release filename")
-    if archive.stat().st_size > MAX_ARCHIVE:
+    if archive.name == FOCUS.filename or archive.stat().st_size > MAX_ARCHIVE:
         if release is None:
             raise ValueError("Assistant archive size is too large")
         pin = _installed_pin(archive, release)
