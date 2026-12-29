@@ -94,10 +94,11 @@ def check_graph(archive):
     return files, assets
 
 
-def check_plugin(root, archive, files, service_sha):
+def check_plugin(root, archive, files, service_sha, pin=None):
     private = root / native.MODULE / "Private"
     marker = (root / "AssistantRelease.sha256").read_text().strip()
-    assert marker == f"{assistant.web_release(archive).sha256}  {archive.name}"
+    release = assistant.web_release(archive, pin)
+    assert marker == f"{release.sha256}  {archive.name}"
     expected = {native.DLL.as_posix(): native.sha256(root / native.DLL)}
     if service_sha:
         expected[(native.DLL.parent / "dcc-buddy-service.exe").as_posix()] = service_sha

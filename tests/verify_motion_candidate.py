@@ -106,7 +106,7 @@ def verify(directory, plugin=None, service_sha256=None):
 
         checked, assets = check_graph(archive)
         if plugin is not None:
-            check_plugin(plugin, archive, checked, service_sha256)
+            check_plugin(plugin, archive, checked, service_sha256, bundle.PIN)
         if published in _web.DEFERRED_RELEASES:
             check_dock(archive, assets, handoffs=True)
     print(
