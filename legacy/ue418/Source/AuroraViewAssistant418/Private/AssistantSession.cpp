@@ -1,4 +1,5 @@
 #include "AssistantSession.h"
+#include <utility>
 
 #include "CoreMinimal.h"
 #include "Misc/DateTime.h"
@@ -441,25 +442,40 @@ const FConversation* FindSession(const FList& Sessions, const FString& Id)
     return Sessions.FindByPredicate([&](const FConversation& Item) { return Same(Item.Id, Id); });
 }
 
-bool ImageSize(const FString& Data, int64 Limit)
+bool ImageSize(const FString& Data, int64 Limit, int64& Remaining)
 {
     const int32 Length = Data.Len();
     if (!Length || Length % 4 || Length > ((Limit + 2) / 3) * 4) return false;
     const int32 Padding = Data.EndsWith(TEXT("==")) ? 2 : Data.EndsWith(TEXT("=")) ? 1 : 0;
-    if (Length / 4 * 3 - Padding > Limit) return false;
+    const int64 Bytes = Length / 4 * 3 - Padding;
+    if (Bytes > Limit || Bytes > Remaining) return false;
     for (int32 I = 0; I < Length - Padding; ++I)
     {
         const TCHAR C = Data[I];
         if (!((C >= 'A' && C <= 'Z') || (C >= 'a' && C <= 'z') || (C >= '0' && C <= '9')
             || C == '+' || C == '/')) return false;
     }
+    Remaining -= Bytes;
     return true;
+}
+
+// Preserve the legacy defaults when a field is absent. A broker can lower
+// these limits (including to zero), never enlarge the 2 MiB native envelope.
+int64 AttachmentLimit(const FObject& Source, const TCHAR* Name, int64 Maximum)
+{
+    if (!Source->HasField(Name)) return Maximum;
+    int64 Value = 0;
+    if (!Integer(Source, Name, Value) || Value <= 0) return 0;
+    return Value < Maximum ? Value : Maximum;
 }
 
 struct FComposer
 {
     int64 TextBytes = 0;
     int64 ImageBytes = 0;
+    int64 FileCount = 0;
+    int64 ImageCount = 0;
+    int64 TotalBytes = 0;
     bool Available = false;
     bool HasSkill = false;
     FString InspectionKind;
@@ -497,6 +513,15 @@ struct FComposer
         auto Composer = MakeShared<FJsonObject>();
         Composer->SetNumberField(TEXT("attachmentBytes"), static_cast<double>(TextBytes));
         Composer->SetNumberField(TEXT("imageBytes"), static_cast<double>(ImageBytes));
+        FileCount = AttachmentLimit(Source, TEXT("maxAttachments"), 8);
+        ImageCount = AttachmentLimit(Source, TEXT("maxImages"), FileCount ? 1 : 0);
+        TotalBytes = AttachmentLimit(Source, TEXT("totalAttachmentBytes"), MaxImage + 8 * MaxText);
+        if (Source->HasField(TEXT("maxAttachments")))
+            Composer->SetNumberField(TEXT("maxAttachments"), static_cast<double>(FileCount));
+        if (Source->HasField(TEXT("maxImages")))
+            Composer->SetNumberField(TEXT("maxImages"), static_cast<double>(ImageCount));
+        if (Source->HasField(TEXT("totalAttachmentBytes")))
+            Composer->SetNumberField(TEXT("totalAttachmentBytes"), static_cast<double>(TotalBytes));
         Composer->SetArrayField(TEXT("skills"), PublicSkills);
         if (HandoffOwner && !Handoffs.Project(Source, Composer, *HandoffOwner,
             String(Snapshot, TEXT("sessionId")))) return false;
@@ -538,7 +563,7 @@ struct FComposer
         const auto* Refs = Array(Context, TEXT("referenceSessionIds"));
         const auto* Skills = Array(Context, TEXT("skillIds"));
         const auto* Files = Array(Context, TEXT("attachments"));
-        if (!Refs || Refs->Num() > 8 || !Skills || Skills->Num() > 1 || !Files || Files->Num() > 8)
+        if (!Refs || Refs->Num() > 8 || !Skills || Skills->Num() > 1 || !Files || Files->Num() > FileCount)
             return false;
         if (Inspection && Skills->Num() != 1) return false;
         if (Share)
@@ -556,7 +581,8 @@ struct FComposer
         for (const auto& Skill : *Skills)
             if (!HasSkill || Skill->Type != EJson::String || !Same(Skill->AsString(), LevelSkill)) return false;
 
-        bool HasImage = false;
+        int64 Remaining = TotalBytes;
+        int64 Images = ImageCount;
         for (const auto& Entry : *Files)
         {
             const auto File = ObjectOf(Entry);
@@ -570,14 +596,18 @@ struct FComposer
             const FString Data = String(File, TEXT("data"));
             if (Same(Encoding, TEXT("text")))
             {
-                if (!Same(Mime, TEXT("text/plain")) || !Fits(Data, static_cast<int32>(TextBytes))) return false;
+                const int32 Bytes = Utf8Bytes(Data);
+                if (!Same(Mime, TEXT("text/plain")) || Bytes <= 0 || Bytes > TextBytes || Bytes > Remaining)
+                    return false;
+                Remaining -= Bytes;
             }
             else
             {
-                if (Reference || !Same(Encoding, TEXT("base64")) || HasImage || !ImageSize(Data, ImageBytes)
+                if (Reference || (Inspection && Same(InspectionKind, TEXT("modelViews"))) || !Images
+                    || !Same(Encoding, TEXT("base64")) || !ImageSize(Data, ImageBytes, Remaining)
                     || !(Same(Mime, TEXT("image/png")) || Same(Mime, TEXT("image/jpeg"))
                         || Same(Mime, TEXT("image/webp")))) return false;
-                HasImage = true;
+                --Images;
             }
         }
         return true;
@@ -908,10 +938,22 @@ struct FCall
 {
     const FRegistration& Bound;
     const std::atomic<bool>& Cancelled;
+    // The JS read expires after 65 s. Bootstrap, snapshot, events and a
+    // possible read-only reauthentication share a single worker deadline.
+    const uint64 Deadline = FLoopback::NowMs() + 62000;
+
+    uint32 Timeout(uint32 Maximum) const
+    {
+        const uint64 Now = FLoopback::NowMs();
+        if (Now >= Deadline) return 0;
+        const uint64 Remaining = Deadline - Now;
+        return Remaining < Maximum ? static_cast<uint32>(Remaining) : Maximum;
+    }
 };
 
 struct FState
 {
+    FPanelSession::FOnOffline FirstRead;
     FRegistration Owner;
     FLoopback Endpoint;
     std::string Grant;
@@ -942,7 +984,7 @@ struct FState
         NextBootstrap = 0;
     }
 
-    FObject Post(const FCall& Call, const TCHAR* Operation, const FObject& Payload)
+    FObject Post(const FCall& Call, const TCHAR* Operation, const FObject& Payload, bool* CannotConnect = nullptr)
     {
         const bool Bootstrap = FCString::Strcmp(Operation, TEXT("bootstrap")) == 0;
         const bool Revoke = FCString::Strcmp(Operation, TEXT("revoke")) == 0;
@@ -968,9 +1010,12 @@ struct FState
         if (!Encode(Envelope, Body) || Body.size() > MaxRequest) return {};
 
         FLoopback::FReply Reply;
+        const uint32 TimeoutMs = Call.Timeout(Revoke ? 1500 : Bootstrap || Picker ? 60000 : 10000);
+        if (!TimeoutMs) return {};
         if (!Endpoint.Post(Call.Bound, Call.Cancelled, std::move(Body), Grant,
-            Revoke ? 1500 : Bootstrap || Picker ? 60000 : 10000, Bootstrap || Revoke ? 4096 : MaxResponse, Reply))
+            TimeoutMs, Bootstrap || Revoke ? 4096 : MaxResponse, Reply))
         {
+            if (Bootstrap && CannotConnect) *CannotConnect = Reply.CannotConnect;
             if (!Bootstrap && (Reply.Status == 401 || Reply.Status == 403)) Forget();
             return {};
         }
@@ -999,10 +1044,24 @@ struct FState
 
     bool Connect(const FCall& Call)
     {
-        if (Call.Cancelled.load() || GetTickCount64() < NextBootstrap || !Endpoint.Bind(Call.Bound))
+        const uint64 Now = FLoopback::NowMs();
+        if (Call.Cancelled.load() || Now >= Call.Deadline) return false;
+        // A retired listener must not throttle its successor, even if the
+        // same port is reused. Keep the cooldown for the same publication.
+        if (Now < NextBootstrap && Endpoint.Current(Call.Bound)) return false;
+        // Consume the opportunity on any first contact, including success
+        // or a denial. Reauthentication and descriptor rotation never rearm it.
+        auto Notify = std::exchange(FirstRead, nullptr);
+        bool Missing = false;
+        if (!Endpoint.Bind(Call.Bound, &Missing))
+        {
+            if (Missing && Notify && !Call.Cancelled.load()) Notify(Call.Bound);
             return false;
-        NextBootstrap = GetTickCount64() + 2000;
-        const auto Data = Post(Call, TEXT("bootstrap"), MakeShared<FJsonObject>());
+        }
+        NextBootstrap = FLoopback::NowMs() + 2000;
+        bool CannotConnect = false;
+        const auto Data = Post(Call, TEXT("bootstrap"), MakeShared<FJsonObject>(), &CannotConnect);
+        if (CannotConnect && Notify && !Call.Cancelled.load()) Notify(Call.Bound);
         const FString Token = String(Data, TEXT("grant"));
         if (Token.Len() != 64 || !Expiry(String(Data, TEXT("expiresAt")), Expires)) return false;
         for (TCHAR C : Token)
@@ -1327,7 +1386,9 @@ struct FState
         if (!Grant.empty() && !Endpoint.Current(Call.Bound))
         {
             Forget();
-            return false;
+            // Discover a replacement only on a full read. No selection,
+            // grant or mutation crosses the publication boundary.
+            if (!Reading) return false;
         }
         const FString Type = String(Params, TEXT("type"));
         const bool Picker = Same(Type, TEXT("chooseWorkspace")) || Same(Type, TEXT("clearWorkspace"));
@@ -1353,7 +1414,10 @@ struct FState
 };
 }
 
-FPanelSession::FPanelSession() : State(new Panel::FState()) {}
+FPanelSession::FPanelSession(FOnOffline OnOffline) : State(new Panel::FState())
+{
+    State->FirstRead = std::move(OnOffline);
+}
 FPanelSession::~FPanelSession() { Close(); }
 
 bool FPanelSession::Handle(const FRegistration& Bound, const std::string& Method, const std::string& ParamsJson,

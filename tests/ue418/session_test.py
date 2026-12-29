@@ -5,19 +5,20 @@ Only the Core and Json libraries are used. No editor startup, staging or browser
 
 import argparse
 import base64
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from functools import lru_cache
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
-from pathlib import Path
 import secrets
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
 import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PRIVATE = HERE.parents[1] / "legacy/ue418/Source/AuroraViewAssistant418/Private"
@@ -139,13 +140,15 @@ class Step:
     payload: object = None
     status: int = 200
     mode: str = ""
+    elapsed_ms: int = 0
+    expected_timeout: int = 0
 
 
 def reply(step, pid, tokens, index):
     data = step.data(pid) if callable(step.data) else step.data
     if step.operation == "bootstrap" and data is None:
         tokens[index] = secrets.token_hex(32)
-        expires = datetime.now(timezone.utc) + timedelta(minutes=30)
+        expires = datetime.now(UTC) + timedelta(minutes=30)
         if step.mode == "offset":
             expires = expires.astimezone(timezone(timedelta(hours=8)))
         data = {"grant": tokens[index], "expiresAt": expires.isoformat(timespec="microseconds")}
@@ -251,7 +254,7 @@ def exercise_pipes(exe, env, steps, calls):
                           cwd=exe.parent, creationflags=subprocess.CREATE_NO_WINDOW,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
-            replies = b"".join(str(step.status).encode() + b"\t" + reply(step, child.pid, tokens, i)
+            replies = b"".join(f"{step.elapsed_ms}\t{step.status}\t".encode() + reply(step, child.pid, tokens, i)
                                + b"\n" for i, step in enumerate(steps))
             output, _ = child.communicate(replies, timeout=20)
             assert child.returncode == 0, child.returncode
@@ -268,6 +271,8 @@ def exercise_pipes(exe, env, steps, calls):
     for index, request in enumerate(requests):
         grant, timeout, raw = request[1:].split(b"\t", 2)
         step = steps[index]
+        if step.expected_timeout:
+            assert int(timeout) == step.expected_timeout, (step, timeout)
         if step.operation in ("chooseWorkspace", "clearWorkspace"):
             assert int(timeout) >= 60000, timeout
         if step.operation == "bootstrap":
@@ -587,6 +592,41 @@ def handoff_cases(case, boot, initial, opened, selected, revoke):
 
 
 
+def offline_activation_cases(exe, env):
+    """Exercise discovery and WinHTTP with a counting callback, never the shell."""
+    def count(discovery, calls):
+        with tempfile.TemporaryDirectory(dir=exe.parent) as directory:
+            root = Path(directory)
+            if discovery is not None:
+                (root / "run").mkdir()
+                (root / "run/assistant-v1.json").write_text(discovery, encoding="ascii")
+            script = root / "calls.txt"
+            script.write_bytes(("\n".join([*calls, "wake.count"]) + "\n").encode())
+            result = subprocess.run(
+                [str(exe), str(script), "-ansimalloc", "-unattended"], cwd=exe.parent,
+                env=dict(env, CUEMESH_HOME=str(root)), creationflags=subprocess.CREATE_NO_WINDOW,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=15,
+            )
+            return int(result.stdout.splitlines()[-1])
+
+    assert count(None, [dispatch(SEND), progress(), 'assistant.read\t{"extra":1}']) == 0
+    assert count(None, ["stop", READ]) == 0
+    assert count(None, ["pid", READ]) == 0
+    assert count(None, [READ, READ, dispatch(SEND), READ]) == 1
+    assert count(None, [READ]) == 1  # a new explicit open gets one fresh opportunity
+    for invalid in ("{}", "bad", "x" * 4097,
+                    wire({"version": 1, "endpoint": "http://localhost:12345/assistant/v1"})):
+        assert count(invalid, [READ, "offline", READ]) == 0
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as absent:
+        # Reserve an unused port without listening. Only this private loopback
+        # address is contacted, and the session never receives an HTTP reply.
+        absent.bind(("127.0.0.1", 0))
+        port = absent.getsockname()[1]
+        stale = wire({"version": 1, "endpoint": f"http://127.0.0.1:{port}/assistant/v1"})
+        assert count(stale, [READ, READ]) == 1
+    print("Missing and refused Desktop report once. Invalid descriptors, writes and cancellation never wake.")
+
+
 def run(exe, env, no_listen=False):
     def case(steps, calls):
         transport = exercise_pipes if no_listen else exercise
@@ -598,8 +638,48 @@ def run(exe, env, no_listen=False):
     selected = Step("getSnapshot", snapshot("a"), {"sessionId": "a"})
     revoke = Step("revoke", {"state": "revoked"})
     if no_listen:
+        # Exercise the actual session and first-read gate without a listening
+        # socket, external process activation or a grant supplied by a user.
+        rows = case([boot, initial, revoke], [
+            "fixture.offline", dispatch(SEND), "wake.count", READ, READ, "wake.count",
+            "fixture.online", READ, "wake.count", "close",
+        ])
+        assert rows[:7] == [None, False, 0, False, False, 1, None]
+        assert rows[7]["connected"] and rows[8] == 1
+        rows = case([boot, initial], [READ, "fixture.offline", READ, READ, "wake.count"])
+        assert rows[0]["connected"] and rows[1:] == [None, False, False, 0]
+        for status in (0, 401, 403, 409, 503):
+            rows = case([Step("bootstrap", status=status)], [READ, "wake.count"])
+            assert rows == [False, int(status == 0)], (status, rows)
+        print("Offline first read, reconnect, refusal, denial, no write replay and user exit passed.")
+        # No wall-clock sleeps: the previous publication still has its full
+        # cooldown. The replacement, including one on the same port, does not.
+        rows = case([Step("bootstrap", status=0), boot, initial, revoke],
+                    [READ, READ, "fixture.replace", READ, "wake.count", "close"])
+        assert rows[:3] == [False, False, None] and rows[3]["connected"] and rows[4] == 1
+        rows = case([boot, initial, boot, initial, revoke],
+                    [READ, "fixture.replace", dispatch(SEND), READ, "wake.count", "close"])
+        assert rows[0]["connected"] and rows[2] is False and rows[3]["connected"] and rows[4] == 0
+        rows = case([boot, initial, boot, initial, revoke], [READ, "fixture.replace", READ, "close"])
+        assert rows[0]["connected"] and rows[2]["connected"] and rows[2]["sessionId"] is None
+        slow = Step("bootstrap", elapsed_ms=59900, expected_timeout=60000)
+        rows = case([slow, Step("getSnapshot", snapshot(), expected_timeout=2100), revoke],
+                    [READ, "close"])
+        assert rows[0]["connected"]
+        rows = case([slow, Step("getSnapshot", status=401, elapsed_ms=2050, expected_timeout=2100),
+                     Step("bootstrap", elapsed_ms=50, expected_timeout=50)], [READ, "close"])
+        assert rows == [False]  # timed-out bootstrap stores no grant and sends no revoke
+        print("Replacement bypasses stale cooldown. Shared read and reauthentication deadline passed.")
         handoff_cases(case, boot, initial, opened, selected, revoke)
         return
+
+    offline_activation_cases(exe, env)
+    for status in (401, 403, 409, 503):
+        denied = Step("bootstrap", {"error": "denied"}, status=status)
+        assert case([denied], [READ, "wake.count"]) == [False, 0]
+    rows = case([boot, initial], [READ, "offline", READ, READ, "wake.count"])
+    assert rows[0]["connected"] and rows[2:] == [False, False, 0]
+    print("HTTP errors and explicit Desktop exit after a grant never wake the owner.")
 
     def send(context=None, **options):
         payload = {"sessionId": "a", "text": SEND["text"]}
@@ -692,6 +772,34 @@ def run(exe, env, no_listen=False):
     rows = case([*connected, send(), revoke], [*prefix, *map(dispatch, invalid), dispatch(SEND), "close"])
     assert rows[3:-1] == [False] * len(invalid) and rows[-1] is None
     print("Local identity, generation, terminal close and strict intent/context checks passed.")
+
+    # A new Desktop can accept larger turns than the native 4.18 transport.
+    # Project the lower limits and reject forged requests before any POST.
+    quotas = {"maxImages": 12, "maxAttachments": 12, "totalAttachmentBytes": 12 * 1024 * 1024}
+    exact = len(text["data"].encode()) + len(base64.b64decode(image["data"]))
+    for patch, expected in [
+        ({}, (1, 8, 1048576 + 8 * 4096)),
+        ({"maxImages": 0}, (0, 8, 1048576 + 8 * 4096)),
+        ({"maxAttachments": 1}, (1, 1, 1048576 + 8 * 4096)),
+        ({"totalAttachmentBytes": exact - 1}, (1, 8, exact - 1)),
+        ({"maxImages": True, "maxAttachments": "8", "totalAttachmentBytes": -1}, (0, 0, 0)),
+    ]:
+        data = snapshot("a")
+        data["composer"].update({**quotas, **patch})
+        data["workbench"] = {"port": 9999}
+        current = Step("getSnapshot", data, {"sessionId": "a"})
+        context = CONTEXT if patch else {**CONTEXT, "attachments": [image, image]}
+        rows = case([boot, initial, opened, current, revoke],
+                    [*prefix, dispatch({**SEND, "context": context}), "close"])
+        assert "workbench" not in rows[2]
+        assert tuple(rows[2]["composer"][key] for key in quotas) == expected
+        assert rows[3] is False
+    data = snapshot("a")
+    data["composer"].update({**quotas, "totalAttachmentBytes": exact})
+    rows = case([boot, initial, opened, Step("getSnapshot", data, {"sessionId": "a"}), send(CONTEXT), revoke],
+                [*prefix, dispatch({**SEND, "context": CONTEXT}), "close"])
+    assert rows[3] is None
+    print("Native attachment ceilings, exact combined UTF-8/image size and frame isolation passed.")
 
     boundary = {**CONTEXT, "attachments": [
         {**image, "data": base64.b64encode(bytes(1048576)).decode()},

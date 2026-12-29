@@ -25,11 +25,12 @@ with patch.object(sys, "path", [str(ROOT / "scripts"), str(ROOT / "tests/python"
     from unreal_assistant import _assets, _web
 
 ORIGIN = "https://assets.invalid/owned/"
+WORKBENCH_VERSIONS = ("0.1.8", "0.1.9", "0.1.10")
 
 
 def check_graph(archive):
     """Check the known Vite module graph separately from the trust decision."""
-    pin = assistant.web_release(archive)
+    pin = _web.dock_release(archive)
     digest, files, css = _web.read_archive(archive, pin)
     with zipfile.ZipFile(archive) as package:
         assert package.testzip() is None and len(files) == len(package.infolist())
@@ -44,10 +45,15 @@ def check_graph(archive):
     assert b"from './host.js'" in panel[native.BRIDGE]
     assert b"connect-src 'none'" in files["index.html"]
     assert b"base-uri 'none'" in files["index.html"]
+    if pin.version in WORKBENCH_VERSIONS:
+        assert len(assets) == 105 and len(files) == 112
+        assert b"frame-src http://127.0.0.1:*;" in files["index.html"]
+        assert b"frame-src 'none'" in panel[native.PANEL]
     entry = _web._Entry()
     entry.feed(files["index.html"].decode())
-    reachable = set(css)
-    modules = [ref[2:] for ref in entry.modules]
+    reachable = {ref[2:] for ref in entry.references if not ref.endswith(".js")}
+    # The native document loads host.js independently of the standalone entry.
+    modules = ["host.js", *(ref[2:] for ref in entry.modules)]
     while modules:
         name = modules.pop()
         if name in reachable:
@@ -67,9 +73,19 @@ def check_graph(archive):
             resolved = urljoin(base, spec)
             assert resolved.startswith(ORIGIN) and resolved[len(ORIGIN) :] in assets, (name, spec)
             modules.append(resolved[len(ORIGIN) :])
-    assert reachable == set(assets), set(assets) - reachable
+        for spec in re.findall(r"""new URL\(["']([^"']+)["'],\s*import\.meta\.url\)""", code):
+            resolved = urljoin(ORIGIN + name, spec)
+            assert resolved.startswith(ORIGIN) and resolved[len(ORIGIN) :] in assets, (name, spec)
+            reachable.add(resolved[len(ORIGIN) :])
     for name in css:
-        assert not re.search(rb"@import\b|url\s*\(", assets[name], re.I)
+        style = assets[name].decode()
+        assert not re.search(r"@import\b", style, re.IGNORECASE)
+        for raw in re.findall(r"url\s*\(([^)]+)\)", style, re.IGNORECASE):
+            spec = raw.strip().strip("\"'")
+            resolved = urljoin(ORIGIN + name, spec)
+            assert spec.startswith("./") and resolved[len(ORIGIN) :] in assets, (name, spec)
+            reachable.add(resolved[len(ORIGIN) :])
+    assert reachable == set(assets), reachable.symmetric_difference(assets)
     if pin.version == "0.1.1":
         code = next(v for k, v in assets.items() if k.startswith("assets/host-"))
         for field in (b"handoffId", b"handoffTargetId", b"lastHandoff", b"contextId", b"recordId"):
@@ -78,10 +94,11 @@ def check_graph(archive):
     return files, assets
 
 
-def check_plugin(root, archive, files, service_sha):
+def check_plugin(root, archive, files, service_sha, pin=None):
     private = root / native.MODULE / "Private"
     marker = (root / "AssistantRelease.sha256").read_text().strip()
-    assert marker == f"{assistant.web_release(archive).sha256}  {archive.name}"
+    release = assistant.web_release(archive, pin)
+    assert marker == f"{release.sha256}  {archive.name}"
     expected = {native.DLL.as_posix(): native.sha256(root / native.DLL)}
     if service_sha:
         expected[(native.DLL.parent / "dcc-buddy-service.exe").as_posix()] = service_sha
@@ -119,6 +136,7 @@ def check_dock(archive, assets, handoffs):
     """Use the SDK's real WebBridge and DesktopSession with a simulated broker."""
     from dcc_assistant_host import desktop
 
+    with_workbench = assistant.web_release(archive).version in WORKBENCH_VERSIONS
     server = SimpleNamespace(instance_id=str(uuid4()), is_running=True, pid=os.getpid())
     local = {"dccType": "unreal", "instanceId": server.instance_id, "pid": server.pid}
     peer = {"dccType": "maya", "instanceId": str(uuid4()), "pid": server.pid + 1}
@@ -126,7 +144,7 @@ def check_dock(archive, assets, handoffs):
     target = dict(peer, **label, id=str(uuid4()))
     received, delivered = str(uuid4()), str(uuid4())
     digest = "b4" * 32
-    origin = dict(kind="handoff", clientId=peer["instanceId"], contextId="other", recordId=received)
+    origin = {"kind": "handoff", "clientId": peer["instanceId"], "contextId": "other", "recordId": received}
     incoming = dict(label, **origin, id=received, note="", sha256=digest, source=peer, target=local)
     last = dict(
         label,
@@ -155,6 +173,8 @@ def check_dock(archive, assets, handoffs):
                 "attachmentBytes": 4096,
                 "imageBytes": 1048576,
             }
+            if with_workbench:
+                composer.update(maxImages=12, maxAttachments=12, totalAttachmentBytes=12 * 1048576)
             if handoffs:
                 composer.update(
                     targets=[target], handoffs=[{**incoming, "note": "private", "body": "private"}]
@@ -216,12 +236,22 @@ def check_dock(archive, assets, handoffs):
             assistant.show(archive, server)
             assistant.show(archive, server)
             opened = unreal.AuroraViewDockLibrary.open_packaged_dock
+            deadline = time.monotonic() + 10
+            while not opened.called and time.monotonic() < deadline:
+                unreal.register_slate_post_tick_callback.call_args.args[0](0.016)
+                if unreal.log_error.called:
+                    raise AssertionError("Unreal rejected the verified panel")
+                time.sleep(0.002)
             opened.assert_called_once()
             _, fragment, _, mounted, methods, handler = opened.call_args.args
             assert {item.relative_path: bytes(item.bytes) for item in mounted} == assets
             assert methods == ["assistant.ready", "assistant.submit", "assistant.collect"]
             assert "window.auroraviewAssetBaseUrl" in fragment and server.instance_id in fragment
-            nonce = re.search(r'const nonce = "([a-f0-9]{64})"', fragment)[1]
+            # The CEF LoadString path removes line breaks from the HTML.
+            flat = fragment.replace("\r", "").replace("\n", "")
+            source, _ = json.JSONDecoder().raw_decode(flat.split("boot.textContent=", 1)[1])
+            assert "mountHostAssistant" in source and "\n" in source
+            nonce = re.search(r'const nonce = "([a-f0-9]{64})"', source)[1]
 
             def call(method, **args):
                 params = json.dumps(dict(args, nonce=nonce))
@@ -244,10 +274,23 @@ def check_dock(archive, assets, handoffs):
                 raise TimeoutError(action)
 
             assert call("ready")
+            if archive.name == "dcc-assistant-web-0.1.10.zip":
+                # Even a shared SDK with link support must not advertise
+                # native workbench actions in the packaged Unreal document.
+                assert re.search(r"const linkActions\s*=\s*\[\s*\]", source)
+                assert not re.search(r"^\s*workbenchInput,\s*$", source, re.MULTILINE)
+                assert "linked: false" in source
+                for action in ("revealFile", "selectObject"):
+                    assert call("submit", intent={"type": "workbenchInput", "request": {"action": action}}) is None
             invoke("read")
             invoke("openSession", sessionId="a")
             view = invoke("read")
             assert view["canSend"]
+            if with_workbench:
+                assert view["composer"]["maxImages"] == 1
+                assert view["composer"]["maxAttachments"] == 8
+                assert view["composer"]["totalAttachmentBytes"] == 1048576 + 8 * 4096
+                assert "workbench" not in view
             message = {"sessionId": "a", "text": "test"}
             if handoffs:
                 assert view["composer"]["targets"] == [target]
@@ -305,4 +348,4 @@ if __name__ == "__main__":
     files, assets = check_graph(args.archive)
     if args.plugin:
         check_plugin(args.plugin, args.archive, files, args.service_sha256)
-    check_dock(args.archive, assets, assistant.web_release(args.archive).version == "0.1.1")
+    check_dock(args.archive, assets, assistant.web_release(args.archive).version != "0.1.0")

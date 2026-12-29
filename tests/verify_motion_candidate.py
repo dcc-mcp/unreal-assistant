@@ -1,5 +1,6 @@
 """Exercise freshly built kit bytes only, in a private build directory without an editor."""
 
+import argparse
 import hashlib
 import json
 import shutil
@@ -11,7 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def verify(directory):
+def verify(directory, plugin=None, service_sha256=None):
     # The build tool authenticated the kit and checked the install inventory first.
     sys.path[:0] = [str(directory / "python"), str(ROOT / "tests")]
     from dcc_assistant_host import bundle
@@ -100,12 +101,20 @@ def verify(directory):
     result = unittest.TextTestRunner().run(OfflineStaging())
     if not result.wasSuccessful():
         raise ValueError("Offline UE staging failed")
+    if published in _web.DEFERRED_RELEASES or plugin is not None:
+        from verify_web_release import check_dock, check_graph, check_plugin
+
+        checked, assets = check_graph(archive)
+        if plugin is not None:
+            check_plugin(plugin, archive, checked, service_sha256, bundle.PIN)
+        if published in _web.DEFERRED_RELEASES:
+            check_dock(archive, assets, handoffs=True)
     print(
         json.dumps(
             {
                 "web_members": len(files),
                 "ue5_assets": len(selected),
-                "ue418_staging": "inert fixture",
+                "ue418_staging": "compiled manifest verified" if plugin else "inert fixture",
                 "native_runtime": "not tested",
             }
         )
@@ -113,4 +122,13 @@ def verify(directory):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--plugin", type=Path, help="Staged native plugin with its compiled module")
+    parser.add_argument("--service-sha256", help="Only for the standalone native build")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Run without -O to enable test assertions")
+    if args.service_sha256 and not args.plugin:
+        parser.error("--service-sha256 requires --plugin")
+    verify(args.directory, args.plugin, args.service_sha256)

@@ -15,8 +15,14 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "src")]
 try:
     from native_inputs import sha256, validate_win64_dll
     from ue418_offline import build_module
+
     from unreal_assistant._web import (
-        LINKED, STREAM, UNIFIED, WORKSPACE, entry_styles, read_archive, verify_release, web_release,
+        RELEASE_VERSIONS,
+        entry_styles,
+        read_archive,
+        read_build_inputs,
+        verify_release,
+        web_release,
     )
 finally:
     del sys.path[:2]
@@ -45,6 +51,12 @@ def _panel_files(files):
     html = (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta name="referrer" content="no-referrer">'
+        # The native companion has no authenticated workbench frame binding.
+        '<meta http-equiv="Content-Security-Policy" content="'
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; connect-src 'none'; frame-src 'none'; "
+        "base-uri 'none'; form-action 'none'; object-src 'none'\">"
         '<title>DCC Buddy</title>' + styles +
         f'<script type="module" src="./{BRIDGE}"></script></head>'
         '<body><main id="root">Unreal 助手 · 正在连接</main></body></html>'
@@ -81,8 +93,7 @@ def stage(archive, release, auroraview_root, runtime, destination, adapter_root=
         raise ValueError("Use a new plugin directory")
     if runtime.name != DLL.name:
         raise ValueError("Expected the native auroraview_ffi.dll")
-    reader = verify_release if any(release is pin for pin in (STREAM, WORKSPACE, UNIFIED, LINKED)) else read_archive
-    digest, files, _ = reader(archive, release)
+    digest, files, _ = read_build_inputs(archive, release)
     if service_receipt is not None:
         receipt = json.loads(service_receipt.read_text(encoding="utf-8-sig"))
         if (not isinstance(receipt, dict) or receipt.get("web_sha256") != digest
@@ -92,9 +103,9 @@ def stage(archive, release, auroraview_root, runtime, destination, adapter_root=
         service_sha256 = receipt["service_sha256"]
     if service_sha256 is not None and service is None:
         raise ValueError("A service digest requires --assistant-service")
-    if ubt_plugin_root is not None or engine_root is not None:
-        if not (adapter_root and ubt_plugin_root and engine_root):
-            raise ValueError("Offline build needs the native adapter, UBT plugin and engine roots")
+    offline = ubt_plugin_root is not None or engine_root is not None
+    if offline and not (adapter_root and ubt_plugin_root and engine_root):
+        raise ValueError("Offline build needs the native adapter, UBT plugin and engine roots")
     with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
         root = Path(temp) / PLUGIN
         private = root / MODULE / "Private"
@@ -110,6 +121,9 @@ def stage(archive, release, auroraview_root, runtime, destination, adapter_root=
         if adapter_root is not None:
             for name in ("AssistantSession.cpp", "AssistantSession.h", "AssistantRun.h"):
                 shutil.copyfile(TEMPLATE / MODULE / "Private" / name, private / name)
+            if service is None:
+                launch = "AssistantLaunch.h"
+                shutil.copyfile(TEMPLATE / MODULE / "Private" / launch, private / launch)
             files.update(_panel_files(files))
         elif service is not None:
             raise ValueError("An automatic service requires a native registration provider")
@@ -174,7 +188,7 @@ def stage(archive, release, auroraview_root, runtime, destination, adapter_root=
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    parser.add_argument("--release", choices=("0.1.0", "0.1.1", "0.1.3", "0.1.4", "0.1.5", "0.1.6"),
+    parser.add_argument("--release", choices=RELEASE_VERSIONS,
                         help="Require an exact reviewed release.")
     parser.add_argument("--auroraview-root", type=Path)
     parser.add_argument("--runtime", type=Path)

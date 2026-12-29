@@ -2,6 +2,7 @@
 
 #include "AssistantStatus.h"
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -19,7 +20,10 @@ namespace Panel { struct FState; }
 class FPanelSession
 {
 public:
-    FPanelSession();
+    // Optional, one-shot notification for the first validated read only.
+    // A standalone session or an offline test has no activation authority.
+    using FOnOffline = std::function<void(const FRegistration&)>;
+    explicit FPanelSession(FOnOffline OnOffline = {});
     ~FPanelSession();
     FPanelSession(const FPanelSession&) = delete;
     FPanelSession& operator=(const FPanelSession&) = delete;

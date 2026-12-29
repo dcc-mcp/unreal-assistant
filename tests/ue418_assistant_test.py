@@ -9,16 +9,18 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import stage_ue418_assistant as installer
 from native_inputs import BuildError
+
 from unreal_assistant import _web
+
 sys.path.pop(0)
 
 
@@ -157,9 +159,11 @@ class LegacyAssistantTests(unittest.TestCase):
         (public / header).write_text("// exact owner interface")
         for notice in ("LICENSE", "NOTICE"):
             (adapter / notice).write_text(notice)
-        with patch.object(installer, "_verify_fixed_runtime", side_effect=ValueError("wrong runtime")):
-            with self.assertRaisesRegex(ValueError, "wrong runtime"):
-                installer.stage(self.archive, self.release, self.root, self.runtime, self.output, adapter)
+        with (
+            patch.object(installer, "_verify_fixed_runtime", side_effect=ValueError("wrong runtime")),
+            self.assertRaisesRegex(ValueError, "wrong runtime"),
+        ):
+            installer.stage(self.archive, self.release, self.root, self.runtime, self.output, adapter)
         self.assertFalse(self.output.exists())
         with patch.object(installer, "_verify_fixed_runtime") as verify:
             installer.stage(self.archive, self.release, self.root, self.runtime, self.output, adapter)
@@ -167,6 +171,7 @@ class LegacyAssistantTests(unittest.TestCase):
         private = self.output / installer.MODULE / "Private"
         self.assertEqual((private / header).read_bytes(), (public / header).read_bytes())
         self.assertIn("AV418_DCC_MCP_OWNER 1", (private / "AssistantOwner.inl").read_text())
+        self.assertTrue((private / "AssistantLaunch.h").is_file())
         self.assertFalse((self.output / installer.WEB / header).exists())
         web = self.output / installer.WEB
         self.assertIn(installer.BRIDGE, (web / installer.PANEL).read_text(encoding="utf-8"))
@@ -183,6 +188,26 @@ class LegacyAssistantTests(unittest.TestCase):
         for name in (installer.BRIDGE.upper(), installer.PANEL):
             with self.assertRaisesRegex(ValueError, "Reserved"):
                 installer._panel_files({**fixture(), name: b"additional"})
+
+    def test_native_document_preserves_local_policy_without_workbench_frames(self):
+        page = installer._panel_files(fixture())[installer.PANEL].decode()
+        for directive in ("default-src 'none'", "script-src 'self'", "connect-src 'none'",
+                          "frame-src 'none'", "base-uri 'none'", "form-action 'none'",
+                          "object-src 'none'", "img-src 'self' data: blob:"):
+            self.assertIn(directive, page)
+        self.assertLess(page.index("Content-Security-Policy"), page.index("<script"))
+        self.assertNotIn("http://", page)
+        self.assertNotIn("unsafe-eval", page)
+
+    def test_same_version_rebuild_cannot_replace_the_ci_archive(self):
+        for release in (_web.WORKBENCH, _web.RECONNECT, _web.LINKS):
+            with self.subTest(version=release.version):
+                path = self.root / release.filename
+                with path.open("xb") as stream:
+                    stream.truncate(_web._LARGE[release][0])
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    installer.stage(path, release, self.root, self.runtime, self.output)
+                self.assertFalse(self.output.exists())
 
     def test_service_is_pinned_outside_the_web_root_and_checked_before_compiling(self):
         public = self.root / "unreal/plugin/Source/DccMcpUnreal/Public"
@@ -212,6 +237,7 @@ class LegacyAssistantTests(unittest.TestCase):
         private = self.output / installer.MODULE / "Private"
         self.assertIn(installer.sha256(service), (private / "AssistantFiles.inl").read_text())
         self.assertIn("AV418_PACKAGED_SERVICE 1", (private / "AssistantOwner.inl").read_text())
+        self.assertFalse((private / "AssistantLaunch.h").exists())
 
     def test_rejects_bad_windows_members_even_with_matching_digest(self):
         link = zipfile.ZipInfo("assets/link.js")

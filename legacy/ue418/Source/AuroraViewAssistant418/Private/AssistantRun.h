@@ -3,7 +3,11 @@
 #include "Assistant418.h"
 #include "AssistantLoopback.h"
 #include "AssistantSession.h"
+#if !AV418_PACKAGED_SERVICE
+#include "AssistantLaunch.h"
+#endif
 #include <atomic>
+#include <utility>
 
 namespace Assistant418
 {
@@ -135,6 +139,19 @@ public:
         if (const char* Error = Companion.Open(Root, Manifest, true)) return Error;
         Showing.store(true);
         std::unique_ptr<FPanelSession> Session;
+        // One opportunity per explicit Open, even if a lost registration
+        // destroys the session and a later read creates another one.
+        FPanelSession::FOnOffline OnOffline;
+#if !AV418_PACKAGED_SERVICE
+        OnOffline = [this](const FRegistration& Bound)
+        {
+            DesktopLaunch::FWindowsProtocol Protocol;
+            DesktopLaunch::Request(Bound, Protocol, [&]()
+            {
+                return Owner.Current() && !Owner.Cancelled.load() && Owner.Registration().Matches(Bound);
+            });
+        };
+#endif
         auto Dispatch = [&](const std::string& Name, const std::string& Params, std::string& Reply)
         {
             if (!Owner.Current() || Owner.Cancelled.load()) Session.reset();
@@ -142,18 +159,15 @@ public:
             const FRegistration& Bound = Owner.Registration();
             if (Name == "assistant.identity" && Params == "{}")
             {
-                char Text[40] = {};
-                const int Written = std::snprintf(Text, sizeof(Text),
-                    "\"%08x-%04x-%04x-%04x-%04x%08x\"", Bound.Id[0], Bound.Id[1] >> 16, Bound.Id[1] & 0xffffu,
-                    Bound.Id[2] >> 16, Bound.Id[2] & 0xffffu, Bound.Id[3]);
-                if (Written != 38) return false;
-                Reply = Text;
+                const auto Id = Bound.CanonicalId();
+                if (Id.empty()) return false;
+                Reply = "\"" + Id + "\"";
                 return Owner.Current() && !Owner.Cancelled.load();
             }
-            if (Name == "assistant.read" || Name == "assistant.progress" || Name == "assistant.workspace")
+            if (Name == "assistant.read")
             {
-                if (!Session) Session.reset(new FPanelSession());
-                if (Name == "assistant.read") Service.Ensure(Root, Bound);
+                if (!Session) Session.reset(new FPanelSession(std::exchange(OnOffline, nullptr)));
+                Service.Ensure(Root, Bound);
             }
             return Session && Owner.Current() && !Owner.Cancelled.load()
                 && Session->Handle(Bound, Name, Params, Owner.Cancelled, Reply)

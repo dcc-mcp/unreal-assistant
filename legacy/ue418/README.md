@@ -8,8 +8,9 @@ This companion is for the Windows 64-bit **Editor**. It opens an owned, resizabl
 - A compatible [DCC-MCP Unreal](https://github.com/dcc-mcp/dcc-mcp-unreal/pull/310) editor plugin with `IDccMcpUnrealIdentity418.h`, plus a launcher with native skill discovery. The launcher must own the registered server directly or as its immediate child.
 - A matching AuroraView source checkout and Win64 Release build of `auroraview_ffi.dll` with the fixed asset capability. Install WebView2 separately. The staging probe verifies the feature before accepting the DLL.
 - Python 3.11+ on the **build** machine and the complete source checkout. Use
-  `dcc-assistant-web-0.1.1.zip` for handoffs. The [reviewed ZIP table](../../README.md#reviewed-web-releases)
-  also retains 0.1.0. Staging those releases requires no installed Python SDK.
+  the [versioned ZIP table](../../README.md#reviewed-web-releases) for the
+  exact build. Staging the pinned 0.1.10 CI archive requires no installed
+  Python SDK. The 0.1.1 handoff build remains available.
 - For the separate [local motion candidate](../../README.md#local-motion-candidate),
   use the matching SDK from a verified kit on the build machine. A trusted
   builder calls `stage(archive, bundle.PIN, ...)` with the actual SDK pin.
@@ -102,6 +103,19 @@ after changing any input. Passing only a ZIP reports its structure without
 approving it. Omitting the adapter source selects the disconnected diagnostic
 build.
 
+For focused chat, verify the raw archive with
+`python -I -B -S scripts/stage_ue418_assistant.py <archive> --release 0.1.10 --verify-release`.
+Stage the native-owner build with the same `--release 0.1.10` and
+`--dcc-mcp-unreal-root`. All six bindings stay scoped to the local registration.
+After any web change, relink the module and check it against a kit with the
+same pin using
+`python -I -B -S tests/verify_motion_candidate.py <installed-current> --plugin <plugin>`.
+
+The fixed-assets document keeps the packaged conversation. It never opens
+a Desktop iframe or offers file reveal or object selection. A 2 MiB request can contain one image and up to eight
+attachments in total. File counts, image counts and combined decoded bytes
+are checked against the current snapshot before sending the complete turn.
+
 ## Install in an isolated project
 
 1. Put each supported editor plugin in its own directory below the project's `Plugins` directory. Include the descriptor, binaries, resources, third-party runtime and notices. Preserve existing installation backups. Enable `DccMcpUnreal` and `AuroraViewAssistant418` in the project.
@@ -111,6 +125,16 @@ build.
 5. For removal, close the editor, disable these plugins and remove only the project directories that you installed. Preserve a shared DCC-MCP Unreal installation used by other tools.
 
 ## Ownership and performance
+
+An explicit **Open Assistant** in a Desktop-managed build can request one
+`dcc-buddy://launch` activation on the worker. Only a missing descriptor or
+an initial connection refusal qualifies. The handler must register an empty
+`URL Protocol` marker and the quoted local `dcc-mcp-desktop.exe` command
+with exactly `--protocol "%1"`. The hint carries the editor's own PID and
+canonical UUIDv4. It never grants access. An invalid handler, a timeout,
+an HTTP denial or a later Desktop exit cannot trigger another launch.
+Set `DCC_BUDDY_LAUNCH_DESKTOP=0` to opt out. Standalone builds and
+`DCC_BUDDY_AUTOSTART=1` bypass Desktop activation entirely.
 
 The game thread reads the modular feature and publishes value snapshots. A separate worker owns FFI calls, asset checks, the bounded native request queue and WinHTTP. The frontend receives only a typed read/dispatch interface. The native session validates the selected conversation, operation, expiry, event cursor and attachment sizes. A missing registration interrupts the current grant and keeps the window available. A different nonempty registration cannot inherit the window. Reopen after a replacement. Requests that can change a conversation are never automatically replayed.
 
@@ -122,6 +146,7 @@ From an x64 MSVC development shell run the following.
 
 ```powershell
 python -B tests/ue418_assistant_test.py
+node --test tests/ue418/lifecycle.test.mjs
 python -B -S tests/ue418/verify_native.py --auroraview-root $av --engine-root $engine --dcc-mcp-unreal-root $adapter --archive $archive --no-listen
 python -I -B -S tests/ue418/session_test.py --engine-root $engine --no-listen
 python -I -B -S tests/verify_web_release.py $archive --sdk-wheel $sdk --sdk-sha256 $sdkSha --plugin $source --service-sha256 $serviceSha
@@ -130,7 +155,8 @@ python -I -B -S tests/verify_web_release.py $archive --sdk-wheel $sdk --sdk-sha2
 Use a trusted handoff-capable SDK wheel and its SHA-256 for `$sdk` and
 `$sdkSha`. Omit the service digest in the last test for a Desktop-only build.
 The mock ABI test verifies the exact fixed resource list without creating a
-renderer. The session test runs the native handoff cases through pipes with
+renderer. The session test runs first-read recovery, refusal, denial,
+explicit exit, write isolation and native handoff cases through pipes with
 no WinHTTP or TCP listener. Omitting `--no-listen` runs the separate loopback
 transport tests. The final test checks original ZIP bytes, generated entries,
 the compiled file hashes and the UE5 SDK contract. None of these checks
