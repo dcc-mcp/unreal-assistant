@@ -43,6 +43,11 @@ public:
         if (!(std::cin >> Advance) || std::cin.get() != '\t'
             || !(std::cin >> Reply.Status) || std::cin.get() != '\t'
             || !std::getline(std::cin, Reply.Body)) return false;
+        if (Advance >= TimeoutMs)
+        {
+            Elapsed() += TimeoutMs;
+            return false;
+        }
         Elapsed() += Advance;
         Reply.CannotConnect = Reply.Status == 0; // Pipe-only connection refusal.
         return Reply.Body.size() <= Limit && (Reply.Status == 200 || Reply.Status == 409);

@@ -667,8 +667,8 @@ def run(exe, env, no_listen=False):
                     [READ, "close"])
         assert rows[0]["connected"]
         rows = case([slow, Step("getSnapshot", status=401, elapsed_ms=2050, expected_timeout=2100),
-                     Step("bootstrap", elapsed_ms=50, expected_timeout=50), revoke], [READ, "close"])
-        assert rows == [False]  # no new snapshot request after the shared deadline
+                     Step("bootstrap", elapsed_ms=50, expected_timeout=50)], [READ, "close"])
+        assert rows == [False]  # timed-out bootstrap stores no grant and sends no revoke
         print("Replacement bypasses stale cooldown. Shared read and reauthentication deadline passed.")
         handoff_cases(case, boot, initial, opened, selected, revoke)
         return
