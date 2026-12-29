@@ -46,7 +46,7 @@ stage/
     unreal_assistant/
       resources/Content/Python/dcc_buddy_unreal.py
   unreal/
-    dcc-assistant-web-0.1.9.zip
+    dcc-assistant-web-0.1.10.zip
 ```
 
 The optional plugin hook is wheel package data. The installer can copy
@@ -93,6 +93,7 @@ The web version is independent of the plugin and Python distribution versions.
 
 | ZIP | SHA-256 |
 | --- | --- |
+| `dcc-assistant-web-0.1.10.zip` | `1df2cc25dfbff841eb3f515a2e68a33da92790968f81b89b76f58888b29bedfc` |
 | `dcc-assistant-web-0.1.9.zip` | `9c428e08c660a0ed0952e525ff530ca19ea87f9d583ca8ff61232651e645c6fe` |
 | `dcc-assistant-web-0.1.8.zip` | `976abd481dcc66cc652efa49401c74e8172f28f460f4f34f392b7a000e924e30` |
 | `dcc-assistant-web-0.1.7.zip` | `e0e6b2c33a9afd1be4de3e3f3cd2180939fb0ac97b01d63f7a593f7025c50d2c` |
@@ -111,14 +112,14 @@ for the per-member report and the real ZIP / SDK test.
 
 ### Focused chat and the Desktop workbench
 
-`WEB_RELEASE` selects the exact [0.1.9 CI archive](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52538812930)
-from [PR #29](https://github.com/dcc-mcp/dcc-assistant/pull/29), commit
-`6051ebb1a6acea158c788ea6629caa56cb124169`, review merge
-`2315dc7b2240db22cf7f993677d3b51e897afccb`. Verify 19,908,080 bytes,
-112 entries, 21,844,254 expanded bytes and 105 public assets. Do not
+`WEB_RELEASE` selects the exact [0.1.10 CI archive](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52557619555)
+at commit `39245f3a7b8ac09b4e25d43d05c4374011fc1277`, review merge
+`279467ee2a32dce5314ab0cfc7823eb667ba6ca1`. Verify 19,908,927 bytes,
+112 entries, 21,847,066 expanded bytes and 105 public assets. Do not
 substitute a local rebuild with the same filename. Keep the installed SDK's
 matching pin and rebuild the 4.18 DLL against the same archive. Older builds
-including [0.1.8](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52506511721)
+including [0.1.9](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52538812930)
+and [0.1.8](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52506511721)
 retain their own exact pins and require matching SDK installations.
 
 The initial reconnect in 0.1.9 uses the existing transport. To test a cold
@@ -135,14 +136,22 @@ SDK session admission and blocks workbench input. The UE 4.18 native
 companion has no verified Desktop frame binding. Its generated document
 keeps local scripts and styles, denies connections and disables frames.
 The original CI entry retains its loopback frame policy. Neither Unreal
-host grants native capabilities to another document.
+host grants native capabilities to another document. Object selection and
+file reveal are unavailable in these Unreal hosts, including with web 0.1.10.
+
+The 0.1.10 client pauses scheduled reads while its document is hidden.
+Showing it reconciles a full snapshot. The UE4 bootstrap also pauses identity
+retries before mount. A superseded broker cannot impose its retry delay on
+a new publication. Each read gives successive transport calls the remainder
+of a 62-second budget, below the 65-second bridge timeout. Only the verified
+host document owns the connection. Closing the panel retires late results.
 
 The 2 MiB Unreal transports allow at most one 1 MiB image in eight files.
 The earlier 64 KiB dock limits images to 32 KiB. Lower runtime quotas
 including zero still apply. The SDK's full multi-image budget requires
 an 18 MiB message envelope and explicit broker limits.
 
-For 0.1.7 through 0.1.9, `show()` returns while one worker verifies the archive. Only
+For 0.1.7 through 0.1.10, `show()` returns while one worker verifies the archive. Only
 the editor thread creates reflected assets and opens the dock. The loop
 yields between files after 4 ms. A single property conversion or the final
 native mount can take longer. Repeated opens share the pending job. Closing,
@@ -180,7 +189,7 @@ transcription in the draft. Cancel discards it.
 For 0.1.3 and newer, stage a kit with the corresponding SDK source lock.
 The UE5 dock reads the installed release pin and verifies every file. Check
 the installed kit with `python -I -B tests/verify_motion_candidate.py <installed-current>`.
-For 0.1.7 through 0.1.9 this also checks the module graph, styles, flattened CEF document
+For 0.1.7 through 0.1.10 this also checks the module graph, styles, flattened CEF document
 and handoffs with the real SDK, a simulated dock and an in-memory transport.
 Add `--plugin <staged-native-plugin>` to check the compiled module and
 every manifest digest. A standalone plugin also needs its trusted

@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from weakref import ref
 
 from ._assets import dock_assets, trusted_fragment, verified_assets
@@ -154,15 +155,38 @@ def _make_bridge(library, server, pid, identity):
         limit = 0
 
     class DockSession(DesktopSession):
-        def _post(self, operation, payload, *args, **kwargs):
+        # WebBridge serializes transport calls on one worker per dock. Bound
+        # the whole read below its 65 s collection window, including startup.
+        _read_until = None
+
+        def call(self, intent):
+            if intent["type"] != "read":
+                return super().call(intent)
+            self._read_until = time.monotonic() + 62
+            try:
+                return super().call(intent)
+            finally:
+                self._read_until = None
+
+        def _post(self, operation, payload, timeout=10):
             if operation == "workbenchInput":
                 raise ValueError("The packaged Unreal dock has no workbench frame")
-            result = super()._post(operation, payload, *args, **kwargs)
+            if self._read_until is not None:
+                remaining = self._read_until - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("The Unreal panel read expired")
+                timeout = min(timeout, remaining)
+            result = super()._post(operation, payload, timeout=timeout)
             if operation == "getSnapshot" and isinstance(result, dict):
                 return _dock_snapshot(result, limit)
             return result
 
-    transport = DockSession(identity, "unreal")
+    session = DockSession(identity, "unreal")
+    # The SDK detects optional workbench inputs by the transport's methods.
+    # Expose only the packaged conversation lifecycle to the fenced document.
+    transport = SimpleNamespace(
+        call=session.call, close=session.close, cancel_startup=getattr(session, "cancel_startup", None)
+    )
     try:
         return WebBridge(
             _FencedDocument(),

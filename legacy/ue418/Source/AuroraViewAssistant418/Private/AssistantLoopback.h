@@ -16,6 +16,8 @@ namespace Panel { struct FState; }
 class FLoopback
 {
 public:
+    static uint64_t NowMs() { return GetTickCount64(); }
+
     struct FReply
     {
         DWORD Status = 0;

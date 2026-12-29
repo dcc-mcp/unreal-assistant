@@ -47,13 +47,15 @@ class Session:
     def call(self, intent):
         return self._post("getSnapshot", {})
 
-    def _post(self, operation, payload):
+    def _post(self, operation, payload, timeout=10):
+        self.last_timeout = timeout
         return {"composer": {"imageBytes": self.limit}}
 
 
 class Bridge:
     def __init__(self, view, url, identity, transport, *, read_context, host_surface):
-        self.transport = transport
+        self.transport = transport.call.__self__
+        self.interface = transport
         self.identity = identity
         self.read_context = read_context
         self.host_surface = host_surface
@@ -272,6 +274,19 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(session.call({"type": "read"})["composer"]["imageBytes"], 32768)
         session.limit = 512
         self.assertEqual(session.call({"type": "read"})["composer"]["imageBytes"], 512)
+
+    def test_read_deadline_is_local_to_one_call_and_dock_has_no_frame_input(self):
+        self.show()
+        bridge = self.bridges[0]
+        self.assertFalse(hasattr(bridge.interface, "workbench_input_generation"))
+        self.assertFalse(hasattr(bridge.interface, "stop_workbench_input"))
+        with patch.object(_dock.time, "monotonic", side_effect=[100, 160, 200, 262]):
+            bridge.interface.call({"type": "read"})
+            self.assertEqual(bridge.transport.last_timeout, 2)
+            with self.assertRaises(TimeoutError):
+                bridge.interface.call({"type": "read"})
+        bridge.interface.call({"type": "progress"})
+        self.assertEqual(bridge.transport.last_timeout, 10)
 
     def test_dock_restricts_runtime_quotas_before_sdk_admission(self):
         mib = 1024 * 1024

@@ -14,7 +14,8 @@ with patch.object(sys, "path", [str(ROOT / "src"), *sys.path]):
 
 class WebReleaseTests(unittest.TestCase):
     def test_exact_release_and_legacy_pair(self):
-        self.assertEqual(WEB_RELEASE.filename, "dcc-assistant-web-0.1.9.zip")
+        self.assertEqual(WEB_RELEASE.filename, "dcc-assistant-web-0.1.10.zip")
+        self.assertEqual(_web.RELEASE_VERSIONS[-3:], ("0.1.8", "0.1.9", "0.1.10"))
         for version, expected in (
             ("0.1.0", "11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2"),
             ("0.1.1", "1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f"),
@@ -23,6 +24,7 @@ class WebReleaseTests(unittest.TestCase):
             ("0.1.7", "e0e6b2c33a9afd1be4de3e3f3cd2180939fb0ac97b01d63f7a593f7025c50d2c"),
             ("0.1.8", "976abd481dcc66cc652efa49401c74e8172f28f460f4f34f392b7a000e924e30"),
             ("0.1.9", "9c428e08c660a0ed0952e525ff530ca19ea87f9d583ca8ff61232651e645c6fe"),
+            ("0.1.10", "1df2cc25dfbff841eb3f515a2e68a33da92790968f81b89b76f58888b29bedfc"),
             ("0.1.5", "359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b"),
             ("0.1.4", "8c592159d74a75b031f5ae426ba5d88dbab0b13b3945d411d580aaa486d3a937"),
         ):
@@ -42,13 +44,18 @@ class WebReleaseTests(unittest.TestCase):
         self.assertEqual(_web._LARGE[_web.FOCUS], (19_899_875, 112, 21_816_988))
         self.assertEqual(_web._LARGE[_web.WORKBENCH], (19_907_723, 112, 21_843_167))
         self.assertEqual(_web._LARGE[_web.RECONNECT], (19_908_080, 112, 21_844_254))
-        self.assertIs(WEB_RELEASE, _web.RECONNECT)
+        self.assertEqual(_web._LARGE[_web.LINKS], (19_908_927, 112, 21_847_066))
+        self.assertIs(WEB_RELEASE, _web.LINKS)
+        self.assertIn(_web.LINKS, _web.DEFERRED_RELEASES)
         self.assertIn(_web.RECONNECT, _web.DEFERRED_RELEASES)
         self.assertIn(_web.WORKBENCH, _web.DEFERRED_RELEASES)
         # The local same-version build cannot substitute for the CI artifact.
-        local = WEB_RELEASE._replace(sha256="f5452708da5ac0e14c14580825e73e1cec76cc2a204ac9821575aaaa269a2c8f")
-        with self.assertRaisesRegex(ValueError, "SHA-256"):
-            web_release(WEB_RELEASE.filename, local)
+        for release, digest in (
+            (_web.RECONNECT, "f5452708da5ac0e14c14580825e73e1cec76cc2a204ac9821575aaaa269a2c8f"),
+            (_web.LINKS, "7b312be8b5e04edbb077f9b17563ad21e085fe0a0bd82f24beb3aadf6e6365f6"),
+        ):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                web_release(release.filename, release._replace(sha256=digest))
         with self.assertRaisesRegex(ValueError, "filename"):
             web_release(WEB_RELEASE.filename, _web.WORKBENCH)
         with self.assertRaisesRegex(ValueError, "SHA-256"):

@@ -64,7 +64,8 @@ import sys
 sys.path.insert(0, 'stage')
 import unreal_assistant as package
 assert package.__version__ == '0.1.0'
-assert package.WEB_RELEASE.version == '0.1.9'
+assert package.WEB_RELEASE.version == '0.1.10'
+assert package.web_release('dcc-assistant-web-0.1.9.zip').version == '0.1.9'
 assert package.web_release('dcc-assistant-web-0.1.8.zip').version == '0.1.8'
 assert package.web_release('dcc-assistant-web-0.1.7.zip').version == '0.1.7'
 assert package.web_release('dcc-assistant-web-0.1.1.zip').version == '0.1.1'

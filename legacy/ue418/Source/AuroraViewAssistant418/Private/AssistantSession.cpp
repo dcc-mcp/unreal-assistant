@@ -938,6 +938,17 @@ struct FCall
 {
     const FRegistration& Bound;
     const std::atomic<bool>& Cancelled;
+    // The JS read expires after 65 s. Bootstrap, snapshot, events and a
+    // possible read-only reauthentication share a single worker deadline.
+    const uint64 Deadline = FLoopback::NowMs() + 62000;
+
+    uint32 Timeout(uint32 Maximum) const
+    {
+        const uint64 Now = FLoopback::NowMs();
+        if (Now >= Deadline) return 0;
+        const uint64 Remaining = Deadline - Now;
+        return Remaining < Maximum ? static_cast<uint32>(Remaining) : Maximum;
+    }
 };
 
 struct FState
@@ -999,8 +1010,10 @@ struct FState
         if (!Encode(Envelope, Body) || Body.size() > MaxRequest) return {};
 
         FLoopback::FReply Reply;
+        const uint32 TimeoutMs = Call.Timeout(Revoke ? 1500 : Bootstrap || Picker ? 60000 : 10000);
+        if (!TimeoutMs) return {};
         if (!Endpoint.Post(Call.Bound, Call.Cancelled, std::move(Body), Grant,
-            Revoke ? 1500 : Bootstrap || Picker ? 60000 : 10000, Bootstrap || Revoke ? 4096 : MaxResponse, Reply))
+            TimeoutMs, Bootstrap || Revoke ? 4096 : MaxResponse, Reply))
         {
             if (Bootstrap && CannotConnect) *CannotConnect = Reply.CannotConnect;
             if (!Bootstrap && (Reply.Status == 401 || Reply.Status == 403)) Forget();
@@ -1031,7 +1044,11 @@ struct FState
 
     bool Connect(const FCall& Call)
     {
-        if (Call.Cancelled.load() || GetTickCount64() < NextBootstrap) return false;
+        const uint64 Now = FLoopback::NowMs();
+        if (Call.Cancelled.load() || Now >= Call.Deadline) return false;
+        // A retired listener must not throttle its successor, even if the
+        // same port is reused. Keep the cooldown for the same publication.
+        if (Now < NextBootstrap && Endpoint.Current(Call.Bound)) return false;
         // Consume the opportunity on any first contact, including success
         // or a denial. Reauthentication and descriptor rotation never rearm it.
         auto Notify = std::exchange(FirstRead, nullptr);
@@ -1041,7 +1058,7 @@ struct FState
             if (Missing && Notify && !Call.Cancelled.load()) Notify(Call.Bound);
             return false;
         }
-        NextBootstrap = GetTickCount64() + 2000;
+        NextBootstrap = FLoopback::NowMs() + 2000;
         bool CannotConnect = false;
         const auto Data = Post(Call, TEXT("bootstrap"), MakeShared<FJsonObject>(), &CannotConnect);
         if (CannotConnect && Notify && !Call.Cancelled.load()) Notify(Call.Bound);
@@ -1369,7 +1386,9 @@ struct FState
         if (!Grant.empty() && !Endpoint.Current(Call.Bound))
         {
             Forget();
-            return false;
+            // Discover a replacement only on a full read. No selection,
+            // grant or mutation crosses the publication boundary.
+            if (!Reading) return false;
         }
         const FString Type = String(Params, TEXT("type"));
         const bool Picker = Same(Type, TEXT("chooseWorkspace")) || Same(Type, TEXT("clearWorkspace"));

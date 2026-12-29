@@ -5,13 +5,8 @@ Only the Core and Json libraries are used. No editor startup, staging or browser
 
 import argparse
 import base64
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from functools import lru_cache
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
-from pathlib import Path
 import secrets
 import shutil
 import socket
@@ -19,6 +14,11 @@ import subprocess
 import tempfile
 import time
 import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PRIVATE = HERE.parents[1] / "legacy/ue418/Source/AuroraViewAssistant418/Private"
@@ -140,13 +140,15 @@ class Step:
     payload: object = None
     status: int = 200
     mode: str = ""
+    elapsed_ms: int = 0
+    expected_timeout: int = 0
 
 
 def reply(step, pid, tokens, index):
     data = step.data(pid) if callable(step.data) else step.data
     if step.operation == "bootstrap" and data is None:
         tokens[index] = secrets.token_hex(32)
-        expires = datetime.now(timezone.utc) + timedelta(minutes=30)
+        expires = datetime.now(UTC) + timedelta(minutes=30)
         if step.mode == "offset":
             expires = expires.astimezone(timezone(timedelta(hours=8)))
         data = {"grant": tokens[index], "expiresAt": expires.isoformat(timespec="microseconds")}
@@ -252,7 +254,7 @@ def exercise_pipes(exe, env, steps, calls):
                           cwd=exe.parent, creationflags=subprocess.CREATE_NO_WINDOW,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
-            replies = b"".join(str(step.status).encode() + b"\t" + reply(step, child.pid, tokens, i)
+            replies = b"".join(f"{step.elapsed_ms}\t{step.status}\t".encode() + reply(step, child.pid, tokens, i)
                                + b"\n" for i, step in enumerate(steps))
             output, _ = child.communicate(replies, timeout=20)
             assert child.returncode == 0, child.returncode
@@ -269,6 +271,8 @@ def exercise_pipes(exe, env, steps, calls):
     for index, request in enumerate(requests):
         grant, timeout, raw = request[1:].split(b"\t", 2)
         step = steps[index]
+        if step.expected_timeout:
+            assert int(timeout) == step.expected_timeout, (step, timeout)
         if step.operation in ("chooseWorkspace", "clearWorkspace"):
             assert int(timeout) >= 60000, timeout
         if step.operation == "bootstrap":
@@ -648,6 +652,24 @@ def run(exe, env, no_listen=False):
             rows = case([Step("bootstrap", status=status)], [READ, "wake.count"])
             assert rows == [False, int(status == 0)], (status, rows)
         print("Offline first read, reconnect, refusal, denial, no write replay and user exit passed.")
+        # No wall-clock sleeps: the previous publication still has its full
+        # cooldown. The replacement, including one on the same port, does not.
+        rows = case([Step("bootstrap", status=0), boot, initial, revoke],
+                    [READ, READ, "fixture.replace", READ, "wake.count", "close"])
+        assert rows[:3] == [False, False, None] and rows[3]["connected"] and rows[4] == 1
+        rows = case([boot, initial, boot, initial, revoke],
+                    [READ, "fixture.replace", dispatch(SEND), READ, "wake.count", "close"])
+        assert rows[0]["connected"] and rows[2] is False and rows[3]["connected"] and rows[4] == 0
+        rows = case([boot, initial, boot, initial, revoke], [READ, "fixture.replace", READ, "close"])
+        assert rows[0]["connected"] and rows[2]["connected"] and rows[2]["sessionId"] is None
+        slow = Step("bootstrap", elapsed_ms=59900, expected_timeout=60000)
+        rows = case([slow, Step("getSnapshot", snapshot(), expected_timeout=2100), revoke],
+                    [READ, "close"])
+        assert rows[0]["connected"]
+        rows = case([slow, Step("getSnapshot", status=401, elapsed_ms=2050, expected_timeout=2100),
+                     Step("bootstrap", elapsed_ms=50, expected_timeout=50), revoke], [READ, "close"])
+        assert rows == [False]  # no new snapshot request after the shared deadline
+        print("Replacement bypasses stale cooldown. Shared read and reauthentication deadline passed.")
         handoff_cases(case, boot, initial, opened, selected, revoke)
         return
 

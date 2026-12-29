@@ -16,6 +16,8 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
       PYTHONDONTWRITEBYTECODE: "1"
+      DCC_BUDDY_AUTOSTART: "0"
+      DCC_BUDDY_LAUNCH_DESKTOP: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -23,7 +25,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: dcc-mcp/dcc-assistant-host
-          ref: b56c67dd1aeb6dbc6007d641278b058e914acf2c
+          # Offline SDK protocol fixture. Installed kits carry their own exact release pin.
+          ref: 5f0fc3d21ded894d77e10385facb358cd64556df
           path: .deps/host
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -37,6 +40,7 @@ jobs:
           python -B tests/ue418_assistant_test.py
           python -B -m unittest discover -s tests -p test_ue418_launcher.py -v
           python -I -B -S tests/test_python_sidecar.py -v
+          node --test tests/ue418/lifecycle.test.mjs
       - run: python -m build
       - name: Confirm wheel imports without loading an editor
         shell: bash

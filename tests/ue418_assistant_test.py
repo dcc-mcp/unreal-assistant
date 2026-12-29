@@ -9,16 +9,18 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import stage_ue418_assistant as installer
 from native_inputs import BuildError
+
 from unreal_assistant import _web
+
 sys.path.pop(0)
 
 
@@ -157,9 +159,11 @@ class LegacyAssistantTests(unittest.TestCase):
         (public / header).write_text("// exact owner interface")
         for notice in ("LICENSE", "NOTICE"):
             (adapter / notice).write_text(notice)
-        with patch.object(installer, "_verify_fixed_runtime", side_effect=ValueError("wrong runtime")):
-            with self.assertRaisesRegex(ValueError, "wrong runtime"):
-                installer.stage(self.archive, self.release, self.root, self.runtime, self.output, adapter)
+        with (
+            patch.object(installer, "_verify_fixed_runtime", side_effect=ValueError("wrong runtime")),
+            self.assertRaisesRegex(ValueError, "wrong runtime"),
+        ):
+            installer.stage(self.archive, self.release, self.root, self.runtime, self.output, adapter)
         self.assertFalse(self.output.exists())
         with patch.object(installer, "_verify_fixed_runtime") as verify:
             installer.stage(self.archive, self.release, self.root, self.runtime, self.output, adapter)
@@ -196,7 +200,7 @@ class LegacyAssistantTests(unittest.TestCase):
         self.assertNotIn("unsafe-eval", page)
 
     def test_same_version_rebuild_cannot_replace_the_ci_archive(self):
-        for release in (_web.WORKBENCH, _web.RECONNECT):
+        for release in (_web.WORKBENCH, _web.RECONNECT, _web.LINKS):
             with self.subTest(version=release.version):
                 path = self.root / release.filename
                 with path.open("xb") as stream:

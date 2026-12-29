@@ -9,7 +9,7 @@ This companion is for the Windows 64-bit **Editor**. It opens an owned, resizabl
 - A matching AuroraView source checkout and Win64 Release build of `auroraview_ffi.dll` with the fixed asset capability. Install WebView2 separately. The staging probe verifies the feature before accepting the DLL.
 - Python 3.11+ on the **build** machine and the complete source checkout. Use
   the [versioned ZIP table](../../README.md#reviewed-web-releases) for the
-  exact build. Staging the pinned 0.1.9 CI archive requires no installed
+  exact build. Staging the pinned 0.1.10 CI archive requires no installed
   Python SDK. The 0.1.1 handoff build remains available.
 - For the separate [local motion candidate](../../README.md#local-motion-candidate),
   use the matching SDK from a verified kit on the build machine. A trusted
@@ -104,15 +104,15 @@ approving it. Omitting the adapter source selects the disconnected diagnostic
 build.
 
 For focused chat, verify the raw archive with
-`python -I -B -S scripts/stage_ue418_assistant.py <archive> --release 0.1.9 --verify-release`.
-Stage the native-owner build with the same `--release 0.1.9` and
+`python -I -B -S scripts/stage_ue418_assistant.py <archive> --release 0.1.10 --verify-release`.
+Stage the native-owner build with the same `--release 0.1.10` and
 `--dcc-mcp-unreal-root`. All six bindings stay scoped to the local registration.
 After any web change, relink the module and check it against a kit with the
 same pin using
 `python -I -B -S tests/verify_motion_candidate.py <installed-current> --plugin <plugin>`.
 
 The fixed-assets document keeps the packaged conversation. It never opens
-a Desktop iframe. A 2 MiB request can contain one image and up to eight
+a Desktop iframe or offers file reveal or object selection. A 2 MiB request can contain one image and up to eight
 attachments in total. File counts, image counts and combined decoded bytes
 are checked against the current snapshot before sending the complete turn.
 
@@ -146,6 +146,7 @@ From an x64 MSVC development shell run the following.
 
 ```powershell
 python -B tests/ue418_assistant_test.py
+node --test tests/ue418/lifecycle.test.mjs
 python -B -S tests/ue418/verify_native.py --auroraview-root $av --engine-root $engine --dcc-mcp-unreal-root $adapter --archive $archive --no-listen
 python -I -B -S tests/ue418/session_test.py --engine-root $engine --no-listen
 python -I -B -S tests/verify_web_release.py $archive --sdk-wheel $sdk --sdk-sha256 $sdkSha --plugin $source --service-sha256 $serviceSha
