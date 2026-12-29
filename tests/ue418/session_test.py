@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -587,6 +588,41 @@ def handoff_cases(case, boot, initial, opened, selected, revoke):
 
 
 
+def offline_activation_cases(exe, env):
+    """Exercise discovery and WinHTTP with a counting callback, never the shell."""
+    def count(discovery, calls):
+        with tempfile.TemporaryDirectory(dir=exe.parent) as directory:
+            root = Path(directory)
+            if discovery is not None:
+                (root / "run").mkdir()
+                (root / "run/assistant-v1.json").write_text(discovery, encoding="ascii")
+            script = root / "calls.txt"
+            script.write_bytes(("\n".join([*calls, "wake.count"]) + "\n").encode())
+            result = subprocess.run(
+                [str(exe), str(script), "-ansimalloc", "-unattended"], cwd=exe.parent,
+                env=dict(env, CUEMESH_HOME=str(root)), creationflags=subprocess.CREATE_NO_WINDOW,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=15,
+            )
+            return int(result.stdout.splitlines()[-1])
+
+    assert count(None, [dispatch(SEND), progress(), 'assistant.read\t{"extra":1}']) == 0
+    assert count(None, ["stop", READ]) == 0
+    assert count(None, ["pid", READ]) == 0
+    assert count(None, [READ, READ, dispatch(SEND), READ]) == 1
+    assert count(None, [READ]) == 1  # a new explicit open gets one fresh opportunity
+    for invalid in ("{}", "bad", "x" * 4097,
+                    wire({"version": 1, "endpoint": "http://localhost:12345/assistant/v1"})):
+        assert count(invalid, [READ, "offline", READ]) == 0
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as absent:
+        # Reserve an unused port without listening. Only this private loopback
+        # address is contacted, and the session never receives an HTTP reply.
+        absent.bind(("127.0.0.1", 0))
+        port = absent.getsockname()[1]
+        stale = wire({"version": 1, "endpoint": f"http://127.0.0.1:{port}/assistant/v1"})
+        assert count(stale, [READ, READ]) == 1
+    print("Missing and refused Desktop report once. Invalid descriptors, writes and cancellation never wake.")
+
+
 def run(exe, env, no_listen=False):
     def case(steps, calls):
         transport = exercise_pipes if no_listen else exercise
@@ -600,6 +636,14 @@ def run(exe, env, no_listen=False):
     if no_listen:
         handoff_cases(case, boot, initial, opened, selected, revoke)
         return
+
+    offline_activation_cases(exe, env)
+    for status in (401, 403, 409, 503):
+        denied = Step("bootstrap", {"error": "denied"}, status=status)
+        assert case([denied], [READ, "wake.count"]) == [False, 0]
+    rows = case([boot, initial], [READ, "offline", READ, READ, "wake.count"])
+    assert rows[0]["connected"] and rows[2:] == [False, False, 0]
+    print("HTTP errors and explicit Desktop exit after a grant never wake the owner.")
 
     def send(context=None, **options):
         payload = {"sessionId": "a", "text": SEND["text"]}

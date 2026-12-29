@@ -15,10 +15,12 @@ public:
     {
         DWORD Status = 0;
         std::string Body;
+        bool CannotConnect = false;
     };
 
-    bool Bind(const FRegistration& Owner)
+    bool Bind(const FRegistration& Owner, bool* Missing = nullptr)
     {
+        if (Missing) *Missing = false;
         Bound = Owner;
         return Current(Owner);
     }

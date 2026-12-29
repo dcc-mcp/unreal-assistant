@@ -26,14 +26,23 @@ struct FRegistration
         return HostPid && HostPid == ProcessId && Generation && (Id[0] | Id[1] | Id[2] | Id[3]);
     }
 
+    std::string CanonicalId() const
+    {
+        char Text[37] = {};
+        const int Count = std::snprintf(Text, sizeof(Text), "%08x-%04x-%04x-%04x-%04x%08x",
+            Id[0], Id[1] >> 16, Id[1] & 0xffffu, Id[2] >> 16, Id[2] & 0xffffu, Id[3]);
+        return Count == 36 ? std::string(Text, 36) : std::string();
+    }
+
     std::string StatusBody(uint32_t ProcessId) const
     {
         if (!IsLocal(ProcessId)) return {};
+        const auto IdText = CanonicalId();
+        if (IdText.empty()) return {};
         char Body[200];
         const int Count = std::snprintf(Body, sizeof(Body),
             "{\"version\":1,\"operation\":\"status\",\"instance\":{\"dccType\":\"unreal\","
-            "\"instanceId\":\"%08x-%04x-%04x-%04x-%04x%08x\",\"pid\":%u},\"payload\":{}}",
-            Id[0], Id[1] >> 16, Id[1] & 0xffffu, Id[2] >> 16, Id[2] & 0xffffu, Id[3], ProcessId);
+            "\"instanceId\":\"%s\",\"pid\":%u},\"payload\":{}}", IdText.c_str(), ProcessId);
         return Count > 0 && size_t(Count) < sizeof(Body) ? std::string(Body, Count) : std::string();
     }
 };

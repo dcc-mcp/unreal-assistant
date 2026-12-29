@@ -121,6 +121,9 @@ def stage(archive, release, auroraview_root, runtime, destination, adapter_root=
         if adapter_root is not None:
             for name in ("AssistantSession.cpp", "AssistantSession.h", "AssistantRun.h"):
                 shutil.copyfile(TEMPLATE / MODULE / "Private" / name, private / name)
+            if service is None:
+                launch = "AssistantLaunch.h"
+                shutil.copyfile(TEMPLATE / MODULE / "Private" / launch, private / launch)
             files.update(_panel_files(files))
         elif service is not None:
             raise ValueError("An automatic service requires a native registration provider")

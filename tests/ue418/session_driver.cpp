@@ -16,13 +16,32 @@ int main(int argc, char** argv)
     if (argc < 2) return 5;
     const FRegistration Owner = {{{0x00ab00cd, 0x00014234, 0x8abc0123, 0x456789ef}},
         GetCurrentProcessId(), 7};
-    FPanelSession Client;
+    int WakeCount = 0;
+    FPanelSession Client([&](const FRegistration& Bound)
+    {
+        // Record only the signal. This driver has no Desktop launch code.
+        WakeCount += Bound.Matches(Owner) ? 1 : 100;
+    });
     std::atomic<bool> Cancelled{false};
     std::ifstream Script(argv[1], std::ios::binary);
     if (!Script) return 6;
     std::string Line;
     while (std::getline(Script, Line))
     {
+        if (Line == "wake.count")
+        {
+            std::printf("%d\n", WakeCount);
+            continue;
+        }
+        if (Line == "offline")
+        {
+            wchar_t Home[32768] = {};
+            const DWORD Length = GetEnvironmentVariableW(L"CUEMESH_HOME", Home, _countof(Home));
+            if (!Length || Length >= _countof(Home)
+                || !SetEnvironmentVariableW(L"CUEMESH_HOME", (std::wstring(Home) + L"\\missing").c_str())) return 9;
+            std::puts("null");
+            continue;
+        }
         if (Line == "close")
         {
             const auto Start = GetTickCount64();

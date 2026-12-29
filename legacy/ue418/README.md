@@ -126,6 +126,16 @@ are checked against the current snapshot before sending the complete turn.
 
 ## Ownership and performance
 
+An explicit **Open Assistant** in a Desktop-managed build can request one
+`dcc-buddy://launch` activation on the worker. Only a missing descriptor or
+an initial connection refusal qualifies. The handler must register an empty
+`URL Protocol` marker and the quoted local `dcc-mcp-desktop.exe` command
+with exactly `--protocol "%1"`. The hint carries the editor's own PID and
+canonical UUIDv4. It never grants access. An invalid handler, a timeout,
+an HTTP denial or a later Desktop exit cannot trigger another launch.
+Set `DCC_BUDDY_LAUNCH_DESKTOP=0` to opt out. Standalone builds and
+`DCC_BUDDY_AUTOSTART=1` bypass Desktop activation entirely.
+
 The game thread reads the modular feature and publishes value snapshots. A separate worker owns FFI calls, asset checks, the bounded native request queue and WinHTTP. The frontend receives only a typed read/dispatch interface. The native session validates the selected conversation, operation, expiry, event cursor and attachment sizes. A missing registration interrupts the current grant and keeps the window available. A different nonempty registration cannot inherit the window. Reopen after a replacement. Requests that can change a conversation are never automatically replayed.
 
 This implementation avoids using the old in-engine CEF as the runtime for a modern ES module package. The worker's mailbox interval is independent of the WebView2 presentation rate. A successful build, a chat response or a 60 Hz limit does not establish sustained 60 FPS.

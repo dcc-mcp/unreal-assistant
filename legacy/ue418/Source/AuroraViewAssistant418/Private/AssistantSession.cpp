@@ -1,4 +1,5 @@
 #include "AssistantSession.h"
+#include <utility>
 
 #include "CoreMinimal.h"
 #include "Misc/DateTime.h"
@@ -941,6 +942,7 @@ struct FCall
 
 struct FState
 {
+    FPanelSession::FOnOffline FirstRead;
     FRegistration Owner;
     FLoopback Endpoint;
     std::string Grant;
@@ -971,7 +973,7 @@ struct FState
         NextBootstrap = 0;
     }
 
-    FObject Post(const FCall& Call, const TCHAR* Operation, const FObject& Payload)
+    FObject Post(const FCall& Call, const TCHAR* Operation, const FObject& Payload, bool* CannotConnect = nullptr)
     {
         const bool Bootstrap = FCString::Strcmp(Operation, TEXT("bootstrap")) == 0;
         const bool Revoke = FCString::Strcmp(Operation, TEXT("revoke")) == 0;
@@ -1000,6 +1002,7 @@ struct FState
         if (!Endpoint.Post(Call.Bound, Call.Cancelled, std::move(Body), Grant,
             Revoke ? 1500 : Bootstrap || Picker ? 60000 : 10000, Bootstrap || Revoke ? 4096 : MaxResponse, Reply))
         {
+            if (Bootstrap && CannotConnect) *CannotConnect = Reply.CannotConnect;
             if (!Bootstrap && (Reply.Status == 401 || Reply.Status == 403)) Forget();
             return {};
         }
@@ -1028,10 +1031,20 @@ struct FState
 
     bool Connect(const FCall& Call)
     {
-        if (Call.Cancelled.load() || GetTickCount64() < NextBootstrap || !Endpoint.Bind(Call.Bound))
+        if (Call.Cancelled.load() || GetTickCount64() < NextBootstrap) return false;
+        // Consume the opportunity on any first contact, including success
+        // or a denial. Reauthentication and descriptor rotation never rearm it.
+        auto Notify = std::exchange(FirstRead, nullptr);
+        bool Missing = false;
+        if (!Endpoint.Bind(Call.Bound, &Missing))
+        {
+            if (Missing && Notify && !Call.Cancelled.load()) Notify(Call.Bound);
             return false;
+        }
         NextBootstrap = GetTickCount64() + 2000;
-        const auto Data = Post(Call, TEXT("bootstrap"), MakeShared<FJsonObject>());
+        bool CannotConnect = false;
+        const auto Data = Post(Call, TEXT("bootstrap"), MakeShared<FJsonObject>(), &CannotConnect);
+        if (CannotConnect && Notify && !Call.Cancelled.load()) Notify(Call.Bound);
         const FString Token = String(Data, TEXT("grant"));
         if (Token.Len() != 64 || !Expiry(String(Data, TEXT("expiresAt")), Expires)) return false;
         for (TCHAR C : Token)
@@ -1382,7 +1395,10 @@ struct FState
 };
 }
 
-FPanelSession::FPanelSession() : State(new Panel::FState()) {}
+FPanelSession::FPanelSession(FOnOffline OnOffline) : State(new Panel::FState())
+{
+    State->FirstRead = std::move(OnOffline);
+}
 FPanelSession::~FPanelSession() { Close(); }
 
 bool FPanelSession::Handle(const FRegistration& Bound, const std::string& Method, const std::string& ParamsJson,

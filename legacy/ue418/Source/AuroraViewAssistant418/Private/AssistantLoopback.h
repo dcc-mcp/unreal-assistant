@@ -20,12 +20,14 @@ public:
     {
         DWORD Status = 0;
         std::string Body;
+        bool CannotConnect = false;
     };
 
-    bool Bind(const FRegistration& Bound)
+    bool Bind(const FRegistration& Bound, bool* Missing = nullptr)
     {
+        if (Missing) *Missing = false;
         Owner = Bound;
-        Port = Owner.IsLocal(GetCurrentProcessId()) ? Discover(FileInfo) : 0;
+        Port = Owner.IsLocal(GetCurrentProcessId()) ? Discover(FileInfo, Missing) : 0;
         return Port != 0;
     }
 
@@ -103,10 +105,21 @@ private:
             return false;
         };
         const DWORD Length = static_cast<DWORD>(IO->Body.size());
-        if (!Active() || !WinHttpSendRequest(Request.get(), IO->Headers.c_str(),
-                static_cast<DWORD>(-1), &IO->Body[0], Length, Length, Context)
-            || !Completed(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE)
-            || !WinHttpReceiveResponse(Request.get(), nullptr)
+        if (!Active()) return false;
+        if (!WinHttpSendRequest(Request.get(), IO->Headers.c_str(),
+                static_cast<DWORD>(-1), &IO->Body[0], Length, Length, Context))
+        {
+            Reply.CannotConnect = GetLastError() == ERROR_WINHTTP_CANNOT_CONNECT && Active();
+            return false;
+        }
+        if (!Completed(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE))
+        {
+            // Only a failed initial connect is evidence of an absent listener.
+            // A timeout, lost reply or HTTP error must never trigger activation.
+            Reply.CannotConnect = IO->ConnectFailed.load() && Active();
+            return false;
+        }
+        if (!WinHttpReceiveResponse(Request.get(), nullptr)
             || !Completed(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE)) return false;
 
         DWORD Size = sizeof(Reply.Status);
@@ -146,6 +159,7 @@ private:
             [](HANDLE Handle) { if (Handle) CloseHandle(Handle); }};
         DWORD Status = 0;
         DWORD Read = 0;
+        std::atomic<bool> ConnectFailed{false};
         std::string Body;
         std::wstring Headers = L"Content-Type: application/json\r\n";
         char Buffer[16384];
@@ -157,7 +171,7 @@ private:
             if (Event) CloseHandle(Event);
         }
 
-        static void CALLBACK Complete(HINTERNET, DWORD_PTR Context, DWORD Signal, void*, DWORD Bytes)
+        static void CALLBACK Complete(HINTERNET, DWORD_PTR Context, DWORD Signal, void* Details, DWORD Bytes)
         {
             auto* Transfer = reinterpret_cast<FTransfer*>(Context);
             if (!Transfer) return;
@@ -168,6 +182,9 @@ private:
                 SetEvent(ClosedSignal.get());
                 return;
             }
+            if (Signal == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR && Details && Bytes == sizeof(WINHTTP_ASYNC_RESULT))
+                Transfer->ConnectFailed.store(
+                    static_cast<WINHTTP_ASYNC_RESULT*>(Details)->dwError == ERROR_WINHTTP_CANNOT_CONNECT);
             Transfer->Status = Signal;
             Transfer->Read = Bytes;
             SetEvent(Transfer->Event);
@@ -194,7 +211,7 @@ private:
             && (!_wcsicmp(Type, L"application/json") || !_wcsicmp(Type, L"application/json; charset=utf-8"));
     }
 
-    static uint16_t Discover(BY_HANDLE_FILE_INFORMATION& Info)
+    static uint16_t Discover(BY_HANDLE_FILE_INFORMATION& Info, bool* Missing = nullptr)
     {
         wchar_t Base[32768];
         DWORD Length = GetEnvironmentVariableW(L"CUEMESH_HOME", Base, _countof(Base));
@@ -210,7 +227,12 @@ private:
 
         HANDLE File = CreateFileW(Path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
             nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-        if (File == INVALID_HANDLE_VALUE) return 0;
+        if (File == INVALID_HANDLE_VALUE)
+        {
+            const DWORD Error = GetLastError();
+            if (Missing) *Missing = Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND;
+            return 0;
+        }
         char Buffer[4097];
         DWORD Count = 0;
         const bool Valid = GetFileType(File) == FILE_TYPE_DISK && GetFileInformationByHandle(File, &Info)

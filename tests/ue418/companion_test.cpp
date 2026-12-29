@@ -9,6 +9,126 @@ static const Assistant418::FFile Manifest[] = {
 #include "AssistantFiles.inl"
 };
 
+#if AV418_DCC_MCP_OWNER && !AV418_PACKAGED_SERVICE
+// No registry or shell access in this test, including on a developer PC
+// where a real protocol handler is installed.
+struct FTestProtocol
+{
+    std::wstring Command = L"\"C:\\Program Files\\DCC Buddy\\dcc-mcp-desktop.exe\" --protocol \"%1\"";
+    std::wstring Link;
+    int Lookups = 0;
+    bool HasProtocol = true;
+    bool HasFile = true;
+
+    bool Registered(std::wstring& Out) { ++Lookups; Out = Command; return HasProtocol; }
+    bool Installed(const std::wstring& Path) const
+    {
+        assert(Path == L"C:\\Program Files\\DCC Buddy\\dcc-mcp-desktop.exe");
+        return HasFile;
+    }
+    bool Open(const std::wstring& Value) { assert(Link.empty()); Link = Value; return true; }
+};
+
+static void CheckRegistration()
+{
+    const auto Command = FTestProtocol().Command;
+    for (const std::wstring& Mode : {L"valid", L"absent", L"wrong-type", L"nonempty",
+        L"delegate", L"denied", L"expand", L"oversize", L"truncated", L"embedded-null"})
+    {
+        auto Query = [&](HKEY Key, const wchar_t* Name, DWORD*, DWORD* Type, BYTE* Data, DWORD* Size) -> LONG
+        {
+            if (Key == HKEY_CLASSES_ROOT)
+            {
+                assert(Name && !std::wcscmp(Name, L"URL Protocol"));
+                if (Mode == L"absent") return ERROR_FILE_NOT_FOUND;
+                *Type = Mode == L"wrong-type" ? REG_BINARY : REG_SZ;
+                *reinterpret_cast<wchar_t*>(Data) = Mode == L"nonempty" ? L'x' : 0;
+                return ERROR_SUCCESS;
+            }
+            assert(Key == HKEY_CURRENT_USER);
+            if (Name)
+            {
+                assert(!std::wcscmp(Name, L"DelegateExecute"));
+                if (Mode == L"denied") return ERROR_ACCESS_DENIED;
+                return Mode == L"delegate" ? ERROR_SUCCESS : ERROR_FILE_NOT_FOUND;
+            }
+            *Type = Mode == L"expand" ? REG_EXPAND_SZ : REG_SZ;
+            const DWORD Bytes = static_cast<DWORD>((Command.size() + 1) * sizeof(wchar_t));
+            if (!Data) *Size = Mode == L"oversize" ? 1000000 : Bytes;
+            else
+            {
+                assert(*Size == Bytes);
+                memcpy(Data, Command.c_str(), Bytes);
+                if (Mode == L"truncated") *Size -= sizeof(wchar_t);
+                if (Mode == L"embedded-null") reinterpret_cast<wchar_t*>(Data)[3] = 0;
+            }
+            return ERROR_SUCCESS;
+        };
+        std::wstring Value;
+        const bool Valid = Assistant418::DesktopLaunch::ReadHandler(HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, Value, Query);
+        assert(Valid == (Mode == L"valid"));
+        if (Valid) assert(Value == Command);
+    }
+}
+
+static void CheckDesktopLaunch()
+{
+    using namespace Assistant418;
+    const DWORD Pid = GetCurrentProcessId();
+    FRegistration Owner = {{{0x00ab00cd, 0x00014234, 0x8abc0123, 0x456789ef}}, Pid, 7};
+    FTestProtocol Handler;
+    auto Current = []() { return true; };
+    SetEnvironmentVariableW(L"DCC_BUDDY_LAUNCH_DESKTOP", L"0");
+    SetEnvironmentVariableW(L"DCC_BUDDY_AUTOSTART", nullptr);
+    assert(!DesktopLaunch::Request(Owner, Handler, Current));
+    SetEnvironmentVariableW(L"DCC_BUDDY_LAUNCH_DESKTOP", nullptr);
+    SetEnvironmentVariableW(L"DCC_BUDDY_AUTOSTART", L"1");
+    assert(!DesktopLaunch::Request(Owner, Handler, Current));
+    SetEnvironmentVariableW(L"DCC_BUDDY_AUTOSTART", nullptr);
+    assert(!DesktopLaunch::Request(Owner, Handler, []() { return false; }));
+    for (int Invalid = 0; Invalid < 5; ++Invalid)
+    {
+        auto Other = Owner;
+        if (Invalid == 0) ++Other.HostPid;
+        if (Invalid == 1) Other.Id[1] = 0x00011234;
+        if (Invalid == 2) Other.Id[2] = 0xcabc0123;
+        if (Invalid == 3) Other.Id = {};
+        if (Invalid == 4) Other.Generation = 0;
+        assert(!DesktopLaunch::Request(Other, Handler, Current));
+    }
+    assert(Handler.Lookups == 0 && Handler.Link.empty());
+    const auto Command = Handler.Command;
+    Handler.HasProtocol = false;
+    assert(!DesktopLaunch::Request(Owner, Handler, Current));
+    Handler.HasProtocol = true;
+    Handler.HasFile = false;
+    assert(!DesktopLaunch::Request(Owner, Handler, Current));
+    Handler.HasFile = true;
+    int Checks = 0;
+    assert(!DesktopLaunch::Request(Owner, Handler, [&]() { return ++Checks == 1; }));
+    assert(Checks == 2);
+    for (const auto& Bad : {
+        Command + L" --extra", Command.substr(1), Command.substr(0, Command.size() - 1),
+        std::wstring(L"\"C:\\Buddy\\other.exe\" --protocol \"%1\""),
+        std::wstring(L"\"C:\\Buddy\\dcc-mcp-desktop.exe\" --protocol %1"),
+        std::wstring(L"\"C:\\Buddy\\dcc-mcp-desktop.exe\" --other \"%1\""),
+        std::wstring(L"\"\\\\server\\share\\dcc-mcp-desktop.exe\" --protocol \"%1\""),
+        std::wstring(L"\"C:\\Buddy\\..\\dcc-mcp-desktop.exe\" --protocol \"%1\""),
+        std::wstring(L"\"C:\\Buddy\\dcc-mcp-desktop.exe\" --protocol \"%2\""),
+        std::wstring(L"\"C:\\%TEMP%\\dcc-mcp-desktop.exe\" --protocol \"%1\""),
+        std::wstring(L"\"C:\\Buddy\\other.exe\" \"C:\\Buddy\\dcc-mcp-desktop.exe\" --protocol \"%1\"")})
+    {
+        Handler.Command = Bad;
+        assert(!DesktopLaunch::Request(Owner, Handler, Current));
+    }
+    assert(Handler.Link.empty());
+    Handler.Command = Command;
+    assert(DesktopLaunch::Request(Owner, Handler, Current));
+    assert(Handler.Link == L"dcc-buddy://launch?dcc=unreal&instanceId=00ab00cd-0001-4234-8abc-0123456789ef&dccPid="
+        + std::to_wstring(Pid));
+}
+#endif
+
 int wmain(int argc, wchar_t** argv)
 {
     assert(argc == 2);
@@ -42,6 +162,10 @@ int wmain(int argc, wchar_t** argv)
     SetEnvironmentVariableW(L"AV_TEST_EVENT", nullptr);
 
 #if AV418_DCC_MCP_OWNER
+#if !AV418_PACKAGED_SERVICE
+    CheckRegistration();
+    CheckDesktopLaunch();
+#endif
     SetEnvironmentVariableW(L"AV_TEST_NO_FIXED", L"1");
     assert(strstr(Client.Open(Root, Manifest, true), "fixed_assets"));
     SetEnvironmentVariableW(L"AV_TEST_NO_FIXED", nullptr);

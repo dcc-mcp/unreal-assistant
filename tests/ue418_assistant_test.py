@@ -167,6 +167,7 @@ class LegacyAssistantTests(unittest.TestCase):
         private = self.output / installer.MODULE / "Private"
         self.assertEqual((private / header).read_bytes(), (public / header).read_bytes())
         self.assertIn("AV418_DCC_MCP_OWNER 1", (private / "AssistantOwner.inl").read_text())
+        self.assertTrue((private / "AssistantLaunch.h").is_file())
         self.assertFalse((self.output / installer.WEB / header).exists())
         web = self.output / installer.WEB
         self.assertIn(installer.BRIDGE, (web / installer.PANEL).read_text(encoding="utf-8"))
@@ -230,6 +231,7 @@ class LegacyAssistantTests(unittest.TestCase):
         private = self.output / installer.MODULE / "Private"
         self.assertIn(installer.sha256(service), (private / "AssistantFiles.inl").read_text())
         self.assertIn("AV418_PACKAGED_SERVICE 1", (private / "AssistantOwner.inl").read_text())
+        self.assertFalse((private / "AssistantLaunch.h").exists())
 
     def test_rejects_bad_windows_members_even_with_matching_digest(self):
         link = zipfile.ZipInfo("assets/link.js")
