@@ -24,7 +24,7 @@ class WebReleaseTests(unittest.TestCase):
             ("0.1.7", "e0e6b2c33a9afd1be4de3e3f3cd2180939fb0ac97b01d63f7a593f7025c50d2c"),
             ("0.1.8", "976abd481dcc66cc652efa49401c74e8172f28f460f4f34f392b7a000e924e30"),
             ("0.1.9", "9c428e08c660a0ed0952e525ff530ca19ea87f9d583ca8ff61232651e645c6fe"),
-            ("0.1.10", "1df2cc25dfbff841eb3f515a2e68a33da92790968f81b89b76f58888b29bedfc"),
+            ("0.1.10", "c417708a7f2c1d30cb59cce274f2eb8d07c454e9d4ba8a3eb2eec379868fa241"),
             ("0.1.5", "359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b"),
             ("0.1.4", "8c592159d74a75b031f5ae426ba5d88dbab0b13b3945d411d580aaa486d3a937"),
         ):
@@ -44,7 +44,7 @@ class WebReleaseTests(unittest.TestCase):
         self.assertEqual(_web._LARGE[_web.FOCUS], (19_899_875, 112, 21_816_988))
         self.assertEqual(_web._LARGE[_web.WORKBENCH], (19_907_723, 112, 21_843_167))
         self.assertEqual(_web._LARGE[_web.RECONNECT], (19_908_080, 112, 21_844_254))
-        self.assertEqual(_web._LARGE[_web.LINKS], (19_908_927, 112, 21_847_066))
+        self.assertEqual(_web._LARGE[_web.LINKS], (19_909_098, 112, 21_847_436))
         self.assertIs(WEB_RELEASE, _web.LINKS)
         self.assertIn(_web.LINKS, _web.DEFERRED_RELEASES)
         self.assertIn(_web.RECONNECT, _web.DEFERRED_RELEASES)

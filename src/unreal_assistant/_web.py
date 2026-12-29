@@ -50,16 +50,16 @@ WORKBENCH = WebRelease(
 RECONNECT = WebRelease(
     "0.1.9", "9c428e08c660a0ed0952e525ff530ca19ea87f9d583ca8ff61232651e645c6fe"
 )
-# CI run 52557619555, 39245f3a7b8ac09b4e25d43d05c4374011fc1277.
-# Review merge 279467ee2a32dce5314ab0cfc7823eb667ba6ca1. Only the CI archive is pinned.
+# Main push 52565377619, 6ee604a52aa54ee120a90d27cb75b673bc233dd3.
+# PR #29 head 070343120231ea34cacb89b201ab52dde9dcd482. Only the main archive is pinned.
 LINKS = WebRelease(
-    "0.1.10", "1df2cc25dfbff841eb3f515a2e68a33da92790968f81b89b76f58888b29bedfc"
+    "0.1.10", "c417708a7f2c1d30cb59cce274f2eb8d07c454e9d4ba8a3eb2eec379868fa241"
 )
 WEB_RELEASE = LINKS
 DEFERRED_RELEASES = (FOCUS, WORKBENCH, RECONNECT, LINKS)
 _DEFERRED_NAMES = frozenset(release.filename for release in DEFERRED_RELEASES)
 _LARGE = {
-    LINKS: (19_908_927, 112, 21_847_066),
+    LINKS: (19_909_098, 112, 21_847_436),
     RECONNECT: (19_908_080, 112, 21_844_254),
     WORKBENCH: (19_907_723, 112, 21_843_167),
     FOCUS: (19_899_875, 112, 21_816_988),

@@ -93,7 +93,7 @@ The web version is independent of the plugin and Python distribution versions.
 
 | ZIP | SHA-256 |
 | --- | --- |
-| `dcc-assistant-web-0.1.10.zip` | `1df2cc25dfbff841eb3f515a2e68a33da92790968f81b89b76f58888b29bedfc` |
+| `dcc-assistant-web-0.1.10.zip` | `c417708a7f2c1d30cb59cce274f2eb8d07c454e9d4ba8a3eb2eec379868fa241` |
 | `dcc-assistant-web-0.1.9.zip` | `9c428e08c660a0ed0952e525ff530ca19ea87f9d583ca8ff61232651e645c6fe` |
 | `dcc-assistant-web-0.1.8.zip` | `976abd481dcc66cc652efa49401c74e8172f28f460f4f34f392b7a000e924e30` |
 | `dcc-assistant-web-0.1.7.zip` | `e0e6b2c33a9afd1be4de3e3f3cd2180939fb0ac97b01d63f7a593f7025c50d2c` |
@@ -112,10 +112,11 @@ for the per-member report and the real ZIP / SDK test.
 
 ### Focused chat and the Desktop workbench
 
-`WEB_RELEASE` selects the exact [0.1.10 CI archive](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52557619555)
-at commit `39245f3a7b8ac09b4e25d43d05c4374011fc1277`, review merge
-`279467ee2a32dce5314ab0cfc7823eb667ba6ca1`. Verify 19,908,927 bytes,
-112 entries, 21,847,066 expanded bytes and 105 public assets. Do not
+`WEB_RELEASE` selects the [0.1.10 main push archive](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52565377619)
+at commit `6ee604a52aa54ee120a90d27cb75b673bc233dd3`, after merging
+[PR #29](https://github.com/dcc-mcp/dcc-assistant/pull/29) from head
+`070343120231ea34cacb89b201ab52dde9dcd482`. Verify 19,909,098 bytes,
+112 entries, 21,847,436 expanded bytes and 105 public assets. Do not
 substitute a local rebuild with the same filename. Keep the installed SDK's
 matching pin and rebuild the 4.18 DLL against the same archive. Older builds
 including [0.1.9](https://github.com/dcc-mcp/dcc-assistant/actions/runs/52538812930)
