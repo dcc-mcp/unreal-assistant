@@ -25,7 +25,7 @@ with patch.object(sys, "path", [str(ROOT / "scripts"), str(ROOT / "tests/python"
     from unreal_assistant import _assets, _web
 
 ORIGIN = "https://assets.invalid/owned/"
-WORKBENCH_VERSIONS = ("0.1.8", "0.1.9", "0.1.10")
+WORKBENCH_VERSIONS = ("0.1.8", "0.1.9", "0.1.10", "0.1.11")
 
 
 def check_graph(archive):
@@ -274,7 +274,7 @@ def check_dock(archive, assets, handoffs):
                 raise TimeoutError(action)
 
             assert call("ready")
-            if archive.name == "dcc-assistant-web-0.1.10.zip":
+            if archive.name in {"dcc-assistant-web-0.1.10.zip", "dcc-assistant-web-0.1.11.zip"}:
                 # Even a shared SDK with link support must not advertise
                 # native workbench actions in the packaged Unreal document.
                 assert re.search(r"const linkActions\s*=\s*\[\s*\]", source)
