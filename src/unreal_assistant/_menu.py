@@ -5,7 +5,7 @@ from collections.abc import Callable
 from typing import NamedTuple
 
 from ._dock import show
-from ._editor import TITLE, instance_id, require_editor_thread
+from ._editor import TITLE, instance_id, native_registration, require_editor_thread
 
 _MENU = "LevelEditor.MainMenu.Tools"
 _OWNER = "DccBuddy.UnrealAssistant"
@@ -24,6 +24,8 @@ class _Registration(NamedTuple):
     def current_server(self):
         try:
             server = self.get_server()
+            if server is None:
+                server = native_registration()
             if instance_id(server, os.getpid()) is not None:
                 return server
         except Exception:
