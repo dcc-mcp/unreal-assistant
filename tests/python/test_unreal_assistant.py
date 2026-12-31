@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 ROOT = Path(__file__).resolve().parents[2]
 with patch.object(sys, "path", [str(ROOT / "src"), *sys.path]):
     import unreal_assistant as assistant
-    from unreal_assistant import _dock, _web
+    from unreal_assistant import _dock, _editor, _web
     from unreal_assistant._editor import instance_id
 
 
@@ -140,35 +140,120 @@ class EditorTests(unittest.TestCase):
         )
         self.addCleanup(assistant.unregister)
 
+    def _write_registry(self, rows, *, root=None):
+        if root is None:
+            directory = tempfile.TemporaryDirectory()
+            self.addCleanup(directory.cleanup)
+            root = Path(directory.name)
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "services.json").write_text(json.dumps(rows), encoding="utf-8")
+        return root
+
     def test_native_registration_reads_the_bound_unreal_identity(self):
-        registry = Path(tempfile.mkdtemp())
-        (registry / "services.json").write_text(
-            json.dumps(
-                [{
-                    "dcc_type": "unreal",
-                    "instance_id": str(uuid4()),
-                    "pid": os.getpid(),
-                    "status": "available",
-                }]
-            ),
-            encoding="utf-8",
+        self.addCleanup(_editor._native_proxies.clear)
+        identity = str(uuid4())
+        registry = self._write_registry(
+            [{
+                "dcc_type": "unreal",
+                "instance_id": identity.upper(),
+                "pid": os.getpid(),
+                "status": "available",
+            }]
         )
         with patch.dict(os.environ, {"DCC_MCP_REGISTRY_DIR": str(registry)}):
             proxy = assistant.native_registration()
-        self.assertIsNotNone(proxy)
-        self.assertTrue(proxy.is_running)
-        self.assertEqual(instance_id(proxy, os.getpid()), proxy.instance_id)
+            self.assertIsNotNone(proxy)
+            self.assertTrue(proxy.is_running)
+            self.assertEqual(instance_id(proxy, os.getpid()), identity)
+            self.assertIs(assistant.native_registration(), proxy)
 
-    def test_menu_falls_back_to_native_registration_when_python_server_is_absent(self):
-        registry = Path(tempfile.mkdtemp())
+    def test_native_registration_defaults_to_registry_live_and_accepts_busy(self):
+        self.addCleanup(_editor._native_proxies.clear)
+        profile_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(profile_dir.cleanup)
         identity = str(uuid4())
-        (registry / "services.json").write_text(
-            json.dumps([{"dcc_type": "unreal", "instance_id": identity, "pid": os.getpid()}]),
-            encoding="utf-8",
+        live_dir = Path(profile_dir.name) / ".dcc-mcp" / "registry-live"
+        self._write_registry(
+            {"instances": [{
+                "dcc_type": "unreal",
+                "instance_id": identity,
+                "host_pid": os.getpid(),
+                "status": "busy",
+            }]},
+            root=live_dir,
+        )
+        env = {"USERPROFILE": profile_dir.name, "HOME": profile_dir.name}
+        with patch.dict(os.environ, env, clear=False):
+            os.environ.pop("DCC_MCP_REGISTRY_DIR", None)
+            proxy = assistant.native_registration()
+        self.assertIsNotNone(proxy)
+        self.assertEqual(instance_id(proxy, os.getpid()), identity)
+
+    def test_native_registration_rejects_foreign_invalid_or_corrupt_rows(self):
+        self.addCleanup(_editor._native_proxies.clear)
+        bad_rows = [
+            {"dcc_type": "maya", "instance_id": str(uuid4()), "pid": os.getpid()},
+            {"dcc_type": "unreal", "instance_id": str(uuid4()), "pid": os.getpid() + 1},
+            {"dcc_type": "unreal", "instance_id": str(uuid4()), "pid": True},
+            {"dcc_type": "unreal", "instance_id": str(uuid4()), "pid": os.getpid(), "status": "offline"},
+            {"dcc_type": "unreal", "instance_id": str(UUID(int=0)), "pid": os.getpid()},
+            {"dcc_type": "unreal", "instance_id": uuid4().hex, "pid": os.getpid()},
+            {"dcc_type": "unreal", "instance_id": "not-a-uuid", "pid": os.getpid()},
+        ]
+        for row in bad_rows:
+            with self.subTest(row=row):
+                registry = self._write_registry([row])
+                with patch.dict(os.environ, {"DCC_MCP_REGISTRY_DIR": str(registry)}):
+                    self.assertIsNone(assistant.native_registration())
+        registry = self._write_registry([])
+        (registry / "services.json").write_text("{corrupt", encoding="utf-8")
+        with patch.dict(os.environ, {"DCC_MCP_REGISTRY_DIR": str(registry)}):
+            self.assertIsNone(assistant.native_registration())
+
+    def test_menu_falls_back_to_native_registration_and_reuses_dock(self):
+        self.addCleanup(_editor._native_proxies.clear)
+        identity = str(uuid4())
+        registry = self._write_registry(
+            [{"dcc_type": "unreal", "instance_id": identity, "pid": os.getpid()}]
         )
         with patch.dict(os.environ, {"DCC_MCP_REGISTRY_DIR": str(registry)}):
             assistant.register_menu(self.archive, lambda: None)
-        self.assertTrue(self.ue.ToolMenus.get().register.called or self.library.open_packaged_dock.call_count == 0)
+            entry = self.menus.register.call_args.args[0]
+            self.assertTrue(entry.can_execute(None))
+            entry.execute(None)
+            self.library.open_packaged_dock.assert_called_once()
+            self.assertEqual(self.bridges[0].identity, identity)
+            # Re-clicking with the same live registration reuses the proxy and dock.
+            entry.execute(None)
+            self.library.open_packaged_dock.assert_called_once()
+            self.bridges[0].close.assert_not_called()
+            # Removing the row invalidates the dynamic proxy after the TTL window.
+            self._write_registry([], root=registry)
+            with patch.object(_editor.time, "monotonic", return_value=_editor.time.monotonic() + 1.0):
+                self.assertFalse(entry.can_execute(None))
+                self.assertIsNone(self.bridges[0].read_context().instance_id)
+                self.ue.register_slate_post_tick_callback.call_args.args[0](0.1)
+            self.bridges[0].close.assert_called_once()
+
+    def test_native_registration_replaces_proxy_when_uuid_changes(self):
+        self.addCleanup(_editor._native_proxies.clear)
+        first_id = str(uuid4())
+        second_id = str(uuid4())
+        registry = self._write_registry(
+            [{"dcc_type": "unreal", "instance_id": first_id, "pid": os.getpid()}]
+        )
+        with patch.dict(os.environ, {"DCC_MCP_REGISTRY_DIR": str(registry)}):
+            first = assistant.native_registration()
+            self._write_registry(
+                [{"dcc_type": "unreal", "instance_id": second_id, "pid": os.getpid()}],
+                root=registry,
+            )
+            second = assistant.native_registration()
+            self.assertIsNot(first, second)
+            self.assertEqual(second.instance_id, second_id)
+            with patch.object(_editor.time, "monotonic", return_value=_editor.time.monotonic() + 1.0):
+                self.assertFalse(first.is_running)
+                self.assertTrue(second.is_running)
 
     def pack(self, files):
         with zipfile.ZipFile(self.archive, "w") as archive:

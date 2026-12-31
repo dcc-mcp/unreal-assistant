@@ -3,11 +3,37 @@
 import json
 import os
 import threading
+import time
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import UUID
 
 TITLE = "DCC Buddy"
+
+_NATIVE_REGISTRY_TTL = 0.2
+_NATIVE_ALIVE_STATUSES = (None, "available", "busy")
+_native_lock = threading.Lock()
+_native_proxies = {}
+
+
+def _canonical_uuid(value):
+    if isinstance(value, UUID):
+        value = str(value)
+    if isinstance(value, str) and len(value) == 36:
+        try:
+            identity = UUID(value)
+        except (TypeError, ValueError):
+            return None
+        if identity.int and str(identity) == value.lower():
+            return str(identity)
+    return None
+
+
+def _registry_dir():
+    registry_dir = os.environ.get("DCC_MCP_REGISTRY_DIR")
+    if registry_dir:
+        return registry_dir
+    profile = os.environ.get("USERPROFILE") or os.environ.get("HOME")
+    return str(Path(profile) / ".dcc-mcp" / "registry-live") if profile else None
 
 
 def _native_registry_rows(registry_dir):
@@ -26,8 +52,65 @@ def _native_registry_rows(registry_dir):
     return ()
 
 
+def _matches_pid(row, pid):
+    return any(
+        type(row.get(field)) is int and row.get(field) == pid
+        for field in ("pid", "host_pid", "dcc_pid")
+    )
+
+
+def _lookup_native_identity(pid, registry_dir):
+    for row in _native_registry_rows(registry_dir):
+        if row.get("dcc_type") != "unreal" or row.get("status") not in _NATIVE_ALIVE_STATUSES:
+            continue
+        if not _matches_pid(row, pid):
+            continue
+        identity = _canonical_uuid(row.get("instance_id"))
+        if identity is not None:
+            return identity
+    return None
+
+
+class _NativeRegistration:
+    """Dynamic, cached identity proxy for a native DLO sidecar."""
+
+    def __init__(self, pid, identity, registry_dir, checked_at):
+        self.pid = pid
+        self.host_pid = pid
+        self.process_id = pid
+        self.instance_id = identity
+        self._registry_dir = registry_dir
+        self._lock = threading.Lock()
+        self._alive = True
+        self._next_check = checked_at + _NATIVE_REGISTRY_TTL
+
+    def refresh_alive(self, checked_at):
+        with self._lock:
+            if not self._alive:
+                return False
+            self._next_check = checked_at + _NATIVE_REGISTRY_TTL
+            return True
+
+    @property
+    def is_running(self):
+        if os.getpid() != self.pid:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            if not self._alive:
+                return False
+            if now < self._next_check:
+                return True
+            current = _lookup_native_identity(self.pid, self._registry_dir)
+            if current != self.instance_id:
+                self._alive = False
+                return False
+            self._next_check = now + _NATIVE_REGISTRY_TTL
+            return True
+
+
 def native_registration(pid=None):
-    """Return a minimal identity proxy when the C++ sidecar owns the server.
+    """Return a reusable, live identity proxy when the C++ sidecar owns the server.
 
     UE 5's embedded Python server exposes ``get_server()``. Native DLO mode
     deliberately does not create that Python object, while the menu and dock
@@ -35,30 +118,27 @@ def native_registration(pid=None):
     shared, credential-free identity observation for that mode.
     """
     pid = os.getpid() if pid is None else int(pid)
-    registry_dir = os.environ.get("DCC_MCP_REGISTRY_DIR")
-    if not registry_dir:
-        profile = os.environ.get("USERPROFILE") or os.environ.get("HOME")
-        registry_dir = str(Path(profile) / ".dcc-mcp" / "registry") if profile else None
+    registry_dir = _registry_dir()
     if not registry_dir:
         return None
-    for row in _native_registry_rows(registry_dir):
-        if row.get("dcc_type") != "unreal" or row.get("status") not in (None, "available"):
-            continue
-        if row.get("pid") != pid and row.get("host_pid") != pid and row.get("dcc_pid") != pid:
-            continue
-        value = row.get("instance_id")
-        try:
-            identity = str(UUID(str(value)))
-        except (AttributeError, TypeError, ValueError):
-            continue
-        return SimpleNamespace(
-            is_running=True,
-            instance_id=identity,
-            pid=pid,
-            host_pid=pid,
-            process_id=pid,
-        )
-    return None
+    identity = _lookup_native_identity(pid, registry_dir)
+    if identity is None:
+        with _native_lock:
+            _native_proxies.pop(pid, None)
+        return None
+    now = time.monotonic()
+    with _native_lock:
+        proxy = _native_proxies.get(pid)
+        if (
+            proxy is not None
+            and proxy._registry_dir == registry_dir
+            and proxy.instance_id == identity
+            and proxy.refresh_alive(now)
+        ):
+            return proxy
+        proxy = _NativeRegistration(pid, identity, registry_dir, now)
+        _native_proxies[pid] = proxy
+        return proxy
 
 
 def require_editor_thread():
@@ -77,12 +157,7 @@ def instance_id(server, pid):
             if getattr(server, field, pid) != pid:
                 return None
         value = server.instance_id
-        if isinstance(value, UUID):
-            value = str(value)
-        if isinstance(value, str) and len(value) == 36:
-            identity = UUID(value)
-            if identity.int and str(identity) == value.lower():
-                return str(identity)
+        return _canonical_uuid(value)
     except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
         pass
     return None
