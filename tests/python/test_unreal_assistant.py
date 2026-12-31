@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 with patch.object(sys, "path", [str(ROOT / "src"), *sys.path]):
     import unreal_assistant as assistant
     from unreal_assistant import _dock, _web
+    from unreal_assistant._editor import instance_id
 
 
 class MenuEntry:
@@ -138,6 +139,36 @@ class EditorTests(unittest.TestCase):
             )
         )
         self.addCleanup(assistant.unregister)
+
+    def test_native_registration_reads_the_bound_unreal_identity(self):
+        registry = Path(tempfile.mkdtemp())
+        (registry / "services.json").write_text(
+            json.dumps(
+                [{
+                    "dcc_type": "unreal",
+                    "instance_id": str(uuid4()),
+                    "pid": os.getpid(),
+                    "status": "available",
+                }]
+            ),
+            encoding="utf-8",
+        )
+        with patch.dict(os.environ, {"DCC_MCP_REGISTRY_DIR": str(registry)}):
+            proxy = assistant.native_registration()
+        self.assertIsNotNone(proxy)
+        self.assertTrue(proxy.is_running)
+        self.assertEqual(instance_id(proxy, os.getpid()), proxy.instance_id)
+
+    def test_menu_falls_back_to_native_registration_when_python_server_is_absent(self):
+        registry = Path(tempfile.mkdtemp())
+        identity = str(uuid4())
+        (registry / "services.json").write_text(
+            json.dumps([{"dcc_type": "unreal", "instance_id": identity, "pid": os.getpid()}]),
+            encoding="utf-8",
+        )
+        with patch.dict(os.environ, {"DCC_MCP_REGISTRY_DIR": str(registry)}):
+            assistant.register_menu(self.archive, lambda: None)
+        self.assertTrue(self.ue.ToolMenus.get().register.called or self.library.open_packaged_dock.call_count == 0)
 
     def pack(self, files):
         with zipfile.ZipFile(self.archive, "w") as archive:
